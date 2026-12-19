@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "players": {
+    "smoke_test_1": {
+      "playerId": "smoke_test_1",
+      "displayName": "Tester",
+      "revision": 1,
+      "sceneId": "harbor-plaza",
+      "x": 7,
+      "y": 7,
+      "lat": 37.7955,
+      "lng": -122.3937,
+      "level": 1,
+      "xp": 0,
+      "totalXp": 0,
+      "hp": 100,
+      "maxHp": 100,
+      "armor": 25,
+      "maxArmor": 25,
+      "lives": 3,
+      "maxLives": 3,
+      "gold": 25,
+      "distanceMeters": 0,
+      "totalGathers": 0,
+      "totalSignalsLogged": 0,
+      "totalEnemiesCleared": 0,
+      "skills": {
+        "scouting": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        },
+        "signalTuning": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        },
+        "salvaging": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        },
+        "cartography": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        }
+      },
+      "resources": {
+        "scrapAlloys": 2,
+        "signalShards": 2,
+        "opticLenses": 1,
+        "mapInk": 1
+      },
+      "items": {
+        "healthPotion": 1,
+        "fieldVest": 0,
+        "relayKey": 0,
+        "signalMagnet": 0,
+        "speedBoost": 1,
+        "phaseShield": 0,
+        "blinkTether": 0
+      },
+      "nodeCooldowns": {},
+      "revealedTiles": [
+        "6,5",
+        "7,5",
+        "8,5",
+        "5,6",
+        "6,6",
+        "7,6",
+        "8,6",
+        "9,6",
+        "5,7",
+        "6,7",
+        "7,7",
+        "8,7",
+        "9,7",
+        "5,8",
+        "6,8",
+        "7,8",
+        "8,8",
+        "9,8",
+        "6,9",
+        "7,9",
+        "8,9"
+      ],
+      "activatedLevers": [],
+      "collectedPickups": [],
+      "clearedEnemies": {},
+      "claimedQuests": [],
+      "activeBuffs": [],
+      "timedChallenge": null,
+      "lastSignalLogAt": 0,
+      "lastBonusSupplyAt": 0,
+      "lastHazardHitAt": 0,
+      "lastActiveAt": 1797675762294,
+      "createdAt": 1797675762294,
+      "journal": [
+        {
+          "id": "541a9ede-86c9-4cd4-a940-5f55436f3ff2",
+          "timestamp": 1797675762294,
+          "kind": "move",
+          "message": "Arrived at Harbor Plaza. Tap streets to explore and reveal the map."
+        }
+      ]
+    }
+  },
+  "observations": {
+    "harbor-plaza": [
+      {
+        "id": "4ae393f8-8fce-4e86-88b9-bc454c619b0f",
+        "timestamp": 1797673058255,
+        "source": "desktop-sim",
+        "bluetoothCount": 5,
+        "wifiCount": 8,
+        "rawIntensity": 1.02,
+        "cellKey": "harbor-plaza"
+      },
+      {
+        "id": "1d60adcd-a941-47ea-a879-aed2d4ae0ea9",
+        "timestamp": 1797674678255,
+        "source": "desktop-sim",
+        "bluetoothCount": 7,
+        "wifiCount": 10,
+        "rawIntensity": 1.16,
+        "cellKey": "harbor-plaza"
+      }
+    ]
+  },
+  "actionCache": {},
+  "chat": {
+    "harbor-standard": [
+      {
+        "id": "9e73272a-3644-4c12-8771-f5dc5e4a6245",
+        "realmId": "harbor-standard",
+        "playerId": "npc_mira",
+        "author": "Mira · Guide",
+        "classId": "pathfinder",
+        "text": "Welcome to Harbor Plaza (Standard Realm). Share signal tips or swap routes here.",
+        "timestamp": 1797676909998
+      }
+    ],
+    "harbor-quiet": [
+      {
+        "id": "55d5712e-d96b-4012-8cc9-2bdbdf564f43",
+        "realmId": "harbor-quiet",
+        "playerId": "npc_mira",
+        "author": "Mira · Guide",
+        "classId": "pathfinder",
+        "text": "Quiet Solo realm ready. Enjoy a calm charting run across the plaza.",
+        "timestamp": 1797676909998
+      }
+    ],
+    "harbor-rush": [
+      {
+        "id": "9f869356-e959-4387-ab2a-1d51abd92c4e",
+        "realmId": "harbor-rush",
+        "playerId": "npc_mira",
+        "author": "Mira · Guide",
+        "classId": "pathfinder",
+        "text": "Signal Rush realm active. Log Bluetooth and Wi-Fi pulses to push district activity.",
+        "timestamp": 1797676909998
+      }
+    ]
+  }
+}
