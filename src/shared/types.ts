@@ -56,6 +56,8 @@ export interface PeerMarker {
   level: number;
   x: number;
   y: number;
+  lat?: number;
+  lng?: number;
   mountEquipped: boolean;
   lastActiveAt: number;
 }

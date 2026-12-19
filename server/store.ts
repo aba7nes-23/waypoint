@@ -6,6 +6,7 @@ import {
   ITEM_META,
   RESOURCE_META,
   SKILL_META,
+  VIEW_RADIUS_METERS,
   applyCharacterXp,
   applySkillXp,
   computeDensitySnapshot,
@@ -17,8 +18,11 @@ import {
   getQuestProgress,
   getRareChance,
   getRevealRadius,
+  getWorldStreamNodes,
   gpsToTile,
+  gpsToWorldTile,
   hasBuff,
+  haversineMeters,
   tileKey,
   tileToGps,
 } from '../src/shared/gameMath.ts';
@@ -365,7 +369,8 @@ export class GameStore {
         (other) =>
           other.playerId !== player.playerId &&
           other.realmId === player.realmId &&
-          other.lastActiveAt >= cutoff
+          other.lastActiveAt >= cutoff &&
+          haversineMeters(player.lat, player.lng, other.lat, other.lng) <= VIEW_RADIUS_METERS
       )
       .slice(0, 16)
       .map((other) => ({
@@ -375,6 +380,8 @@ export class GameStore {
         level: other.level,
         x: other.x,
         y: other.y,
+        lat: other.lat,
+        lng: other.lng,
         mountEquipped: other.mountEquipped,
         lastActiveAt: other.lastActiveAt,
       }));
@@ -479,24 +486,31 @@ export class GameStore {
       Number.isFinite(loginLocation.lat) &&
       Number.isFinite(loginLocation.lng)
     ) {
-      // Check raw distance from district origin before clamping so distant cities cleanly map to Harbor Plaza
-      const lngScale = Math.cos((scene.originLat * Math.PI) / 180) * 111320;
-      const rawDx = ((loginLocation.lng - scene.originLng) * lngScale) / scene.metersPerTile;
-      const rawDy = ((scene.originLat - loginLocation.lat) * 111320) / scene.metersPerTile;
-      const rawTileX = scene.spawn.x + rawDx;
-      const rawTileY = scene.spawn.y + rawDy;
+      const clampedLat = Math.max(-85, Math.min(85, loginLocation.lat));
+      const clampedLng = Math.max(-180, Math.min(180, loginLocation.lng));
+      const worldTile = gpsToWorldTile(scene, clampedLat, clampedLng);
 
+      // Inside Harbor Plaza starter district: snap cleanly to the nearest walkable street/plaza tile
       if (
-        rawTileX >= -2 &&
-        rawTileX <= scene.gridSize + 1 &&
-        rawTileY >= -2 &&
-        rawTileY <= scene.gridSize + 1
+        worldTile.x >= -1 &&
+        worldTile.x <= scene.gridSize &&
+        worldTile.y >= -1 &&
+        worldTile.y <= scene.gridSize
       ) {
-        const clamped = gpsToTile(scene, loginLocation.lat, loginLocation.lng);
+        const clamped = gpsToTile(scene, clampedLat, clampedLng);
         const walkable = findNearestWalkableTile(scene, clamped.x, clamped.y, unlocked, 4) ?? scene.spawn;
         const gps = tileToGps(scene, walkable.x, walkable.y);
         return { x: walkable.x, y: walkable.y, lat: gps.lat, lng: gps.lng, source: 'gps' };
       }
+
+      // Anywhere else on Earth: spawn right at the player's real-world GPS location!
+      return {
+        x: Number(worldTile.x.toFixed(2)),
+        y: Number(worldTile.y.toFixed(2)),
+        lat: Number(clampedLat.toFixed(6)),
+        lng: Number(clampedLng.toFixed(6)),
+        source: 'gps',
+      };
     }
 
     if (
@@ -647,6 +661,8 @@ export class GameStore {
     playerId: unknown;
     x: number;
     y: number;
+    lat?: number;
+    lng?: number;
     expectedRevision?: number;
     actionId?: string;
     isBlink?: boolean;
@@ -660,51 +676,83 @@ export class GameStore {
     if (conflict) return conflict;
 
     const scene = getSceneById(player.sceneId);
-    const tx = Math.max(0, Math.min(scene.gridSize - 1, Number(params.x)));
-    const ty = Math.max(0, Math.min(scene.gridSize - 1, Number(params.y)));
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
-      return this.buildResponse(player, { message: 'Invalid target coordinates.' }, now);
+    const hasGps =
+      typeof params.lat === 'number' &&
+      typeof params.lng === 'number' &&
+      Number.isFinite(params.lat) &&
+      Number.isFinite(params.lng);
+
+    let nextLat: number;
+    let nextLng: number;
+    let tx: number;
+    let ty: number;
+
+    if (hasGps) {
+      nextLat = Math.max(-85, Math.min(85, Number(params.lat)));
+      nextLng = Math.max(-180, Math.min(180, Number(params.lng)));
+      const wt = gpsToWorldTile(scene, nextLat, nextLng);
+      tx = wt.x;
+      ty = wt.y;
+    } else {
+      tx = Number(params.x);
+      ty = Number(params.y);
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+        return this.buildResponse(player, { message: 'Invalid target coordinates.' }, now);
+      }
+      const gps = tileToGps(scene, tx, ty);
+      nextLat = gps.lat;
+      nextLng = gps.lng;
     }
 
-    const tile = scene.tiles[Math.round(ty) * scene.gridSize + Math.round(tx)];
-    const unlocked = getUnlockedSecretTiles(player);
-    if (!tile || (!tile.walkable && !unlocked.has(tileKey(tile.x, tile.y)))) {
-      return this.buildResponse(player, { message: 'Target tile is obstructed.' }, now);
+    // Enforce Harbor Plaza wall/water collisions only when inside the starter 20x20 grid.
+    // Outside Harbor Plaza, the entire real world is open to explore!
+    const rx = Math.round(tx);
+    const ry = Math.round(ty);
+    const insideStarterGrid = rx >= 0 && ry >= 0 && rx < scene.gridSize && ry < scene.gridSize;
+    if (insideStarterGrid) {
+      const tile = scene.tiles[ry * scene.gridSize + rx];
+      const unlocked = getUnlockedSecretTiles(player);
+      if (tile && !tile.walkable && !unlocked.has(tileKey(tile.x, tile.y))) {
+        return this.buildResponse(player, { message: 'Target tile is obstructed.' }, now);
+      }
     }
 
-    const distTiles = Math.hypot(tx - player.x, ty - player.y);
+    const meters = haversineMeters(player.lat, player.lng, nextLat, nextLng);
+    const distTiles = meters / scene.metersPerTile;
+
     if (params.isBlink) {
       if (player.items.blinkTether <= 0) {
         return this.buildResponse(player, { message: 'Craft a Blink Tether first.' }, now);
       }
-      if (distTiles > 5.5) {
+      if (distTiles > 5.8) {
         return this.buildResponse(player, { message: 'Blink target is out of range.' }, now);
       }
     }
 
-    // Clamp suspicious huge single-step teleports unless blink
-    const maxStep = params.isBlink ? 5.6 : 16;
-    if (distTiles > maxStep) {
-      return this.buildResponse(player, { message: 'Move step exceeds allowed distance.' }, now);
+    // Anti-cheat step cap aligned with the 244m world visibility horizon
+    const maxStepMeters = params.isBlink ? 120 : VIEW_RADIUS_METERS + 30;
+    if (meters > maxStepMeters) {
+      return this.buildResponse(player, { message: 'Target is beyond your 244m view distance.' }, now);
     }
 
     player.x = Number(tx.toFixed(2));
     player.y = Number(ty.toFixed(2));
-    const gps = tileToGps(scene, player.x, player.y);
-    player.lat = gps.lat;
-    player.lng = gps.lng;
+    player.lat = Number(nextLat.toFixed(6));
+    player.lng = Number(nextLng.toFixed(6));
 
-    // Reveal fog-of-war around new position
-    const existingReveal = new Set(player.revealedTiles);
-    const revealRadius = getRevealRadius(player.skills.scouting.level);
-    const newlyRevealed = computeNewlyRevealedTiles(scene.gridSize, player.x, player.y, revealRadius, existingReveal);
-    if (newlyRevealed.length > 0) {
-      player.revealedTiles = [...player.revealedTiles, ...newlyRevealed];
-      this.grantSkill(player, 'cartography', newlyRevealed.length * 2);
-      this.grantCharXp(player, newlyRevealed.length * 2);
+    // Reveal fog-of-war tiles when inside Harbor Plaza
+    let newlyRevealed: string[] = [];
+    if (insideStarterGrid) {
+      const existingReveal = new Set(player.revealedTiles);
+      const revealRadius = getRevealRadius(player.skills.scouting.level);
+      newlyRevealed = computeNewlyRevealedTiles(scene.gridSize, player.x, player.y, revealRadius, existingReveal);
+      if (newlyRevealed.length > 0) {
+        player.revealedTiles = [...player.revealedTiles, ...newlyRevealed];
+        this.grantSkill(player, 'cartography', newlyRevealed.length * 2);
+        this.grantCharXp(player, newlyRevealed.length * 2);
+      }
     }
 
-    const meters = distTiles * scene.metersPerTile;
     let xpGained = newlyRevealed.length * 2;
     let goldGained = 0;
     const skillXpGained: Partial<Record<SkillId, number>> = {};
@@ -799,12 +847,16 @@ export class GameStore {
 
     this.updateTimedChallengeExpiry(player, now);
     const scene = getSceneById(player.sceneId);
-    const node = scene.nodes.find((n) => n.id === params.nodeId);
+    const worldNodes = params.nodeId.startsWith('wsn_')
+      ? getWorldStreamNodes(scene, player.lat, player.lng, VIEW_RADIUS_METERS)
+      : [];
+    const node =
+      scene.nodes.find((n) => n.id === params.nodeId) ??
+      worldNodes.find((n) => n.id === params.nodeId);
     if (!node) {
-      return this.buildResponse(player, { message: 'Signal node not found.' }, now);
+      return this.buildResponse(player, { message: 'Signal node not found within range.' }, now);
     }
 
-    const unlocked = getUnlockedSecretTiles(player);
     if (node.secretOnly) {
       const requiredLever = node.secretLeverId ?? 'lever_pier_valve';
       if (!player.activatedLevers.includes(requiredLever)) {
@@ -817,9 +869,13 @@ export class GameStore {
       // Bonus key not strictly required on repeat, just rewarding if present
     }
 
-    const reach = getGatherRadius(player, now);
-    const dist = Math.hypot(node.x - player.x, node.y - player.y);
-    if (dist > reach + 0.35) {
+    const reachMeters = (getGatherRadius(player, now) + 0.35) * scene.metersPerTile;
+    const nodeGps =
+      'lat' in node && 'lng' in node && typeof node.lat === 'number' && typeof node.lng === 'number'
+        ? { lat: node.lat, lng: node.lng }
+        : tileToGps(scene, node.x, node.y);
+    const distMeters = haversineMeters(player.lat, player.lng, nodeGps.lat, nodeGps.lng);
+    if (distMeters > reachMeters) {
       return this.buildResponse(player, { message: `Move closer to ${node.name}.` }, now);
     }
 
@@ -1566,6 +1622,8 @@ export class GameStore {
         level: p.level,
         x: p.x,
         y: p.y,
+        lat: p.lat,
+        lng: p.lng,
         mountEquipped: p.mountEquipped,
         lastActiveAt: p.lastActiveAt,
       }));

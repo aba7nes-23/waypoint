@@ -7,14 +7,19 @@ import type {
   DensitySnapshot,
   ExplorerClass,
   HazardDef,
+  NodeKind,
   PlayerState,
   RealmId,
   ResourceId,
   SceneDef,
+  SignalNodeDef,
   SignalObservation,
   SkillId,
   ToolItemId,
 } from './types.ts';
+
+/** Maximum world streaming and camera visibility radius around the player (meters). */
+export const VIEW_RADIUS_METERS = 244;
 
 export const CLASS_META: Record<
   ExplorerClass,
@@ -595,7 +600,7 @@ export function tileToGps(scene: SceneDef, x: number, y: number): { lat: number;
 }
 
 /**
- * GPS coordinate -> clamped isometric tile conversion.
+ * GPS coordinate -> clamped isometric tile conversion (for Harbor Plaza district grid).
  */
 export function gpsToTile(scene: SceneDef, lat: number, lng: number): { x: number; y: number } {
   const lngScale = Math.cos((scene.originLat * Math.PI) / 180) * 111320;
@@ -605,6 +610,176 @@ export function gpsToTile(scene: SceneDef, lat: number, lng: number): { x: numbe
     x: Math.max(0, Math.min(scene.gridSize - 1, scene.spawn.x + dx)),
     y: Math.max(0, Math.min(scene.gridSize - 1, scene.spawn.y + dy)),
   };
+}
+
+/**
+ * GPS coordinate -> unclamped world tile conversion relative to Harbor Plaza origin.
+ */
+export function gpsToWorldTile(scene: SceneDef, lat: number, lng: number): { x: number; y: number } {
+  const lngScale = Math.cos((scene.originLat * Math.PI) / 180) * 111320;
+  const dx = ((lng - scene.originLng) * lngScale) / scene.metersPerTile;
+  const dy = ((scene.originLat - lat) * 111320) / scene.metersPerTile;
+  return {
+    x: scene.spawn.x + dx,
+    y: scene.spawn.y + dy,
+  };
+}
+
+/**
+ * Earth-surface distance in meters between two GPS coordinates (Haversine formula).
+ */
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Offset a GPS coordinate by meters East (dx) and North (dy).
+ */
+export function offsetGps(
+  lat: number,
+  lng: number,
+  dxMetersEast: number,
+  dyMetersNorth: number
+): { lat: number; lng: number } {
+  const dLat = dyMetersNorth / 111320;
+  const lngScale = Math.max(0.01, Math.cos((lat * Math.PI) / 180)) * 111320;
+  const dLng = dxMetersEast / lngScale;
+  return {
+    lat: Number((lat + dLat).toFixed(6)),
+    lng: Number((lng + dLng).toFixed(6)),
+  };
+}
+
+/**
+ * Compute exact minimum Google Maps zoom level so no edge of the viewport can zoom out
+ * past radiusMeters (244m). Uses the larger viewport half-span for strict horizon enforcement.
+ */
+export function computeMinZoomForRadius(
+  lat: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  radiusMeters = VIEW_RADIUS_METERS
+): number {
+  const halfMaxSpanPx = Math.max(180, Math.max(viewportWidth, viewportHeight) * 0.5);
+  const metersPerPxAtZ0 = 156543.03392 * Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+  const rawZoom = Math.log2((metersPerPxAtZ0 * halfMaxSpanPx) / Math.max(60, radiusMeters));
+  const ceilStep = Math.ceil(rawZoom * 20) / 20;
+  return Math.max(16.5, Math.min(20.5, Number(ceilStep.toFixed(2))));
+}
+
+/**
+ * Build a counter-clockwise circular ring of GPS points so Google Maps reliably cuts out
+ * an inner visibility hole inside a clockwise outer fog polygon.
+ */
+export function buildCircleRing(
+  centerLat: number,
+  centerLng: number,
+  radiusMeters: number,
+  steps = 64
+): Array<{ lat: number; lng: number }> {
+  const pts: Array<{ lat: number; lng: number }> = [];
+  for (let i = 0; i < steps; i++) {
+    // Positive angle: East -> North -> West -> South (counter-clockwise on map)
+    const angle = (i / steps) * Math.PI * 2;
+    pts.push(offsetGps(centerLat, centerLng, Math.cos(angle) * radiusMeters, Math.sin(angle) * radiusMeters));
+  }
+  return pts;
+}
+
+function seededCellHash(a: number, b: number, salt: number): number {
+  let h = (a * 374761393 + b * 668265263 + salt * 1442695041) | 0;
+  h = ((h ^ (h >> 13)) * 1274126177) | 0;
+  return ((h ^ (h >> 16)) >>> 0) / 4294967296;
+}
+
+export interface WorldStreamNode extends SignalNodeDef {
+  lat: number;
+  lng: number;
+}
+
+const STREAM_CELL_DEG_LAT = 140 / 111320;
+const STREAM_KINDS: NodeKind[] = ['bluetooth', 'wifi', 'landmark'];
+const STREAM_RESOURCES: ResourceId[] = ['scrapAlloys', 'signalShards', 'opticLenses', 'mapInk'];
+const STREAM_NAMES: Record<NodeKind, string[]> = {
+  bluetooth: ['Wayward Runestone', 'Relay Cairn', 'Beacon Monolith', 'Field Stone'],
+  wifi: ['Timber Belfry', 'Crossroad Lantern', 'Signal Post', 'Watch Bell'],
+  landmark: ['Sunwell Shrine', 'Brass Sundial', 'Atlas Obelisk', 'Harbor Spire'],
+};
+
+/**
+ * Deterministic procedural nodes streamed around ANY (lat, lng) on Earth within radiusMeters.
+ * Guarantees consistent shared locations across all clients & server anti-cheat validation.
+ */
+export function getWorldStreamNodes(
+  scene: SceneDef,
+  centerLat: number,
+  centerLng: number,
+  radiusMeters = VIEW_RADIUS_METERS
+): WorldStreamNode[] {
+  const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
+  const cellDegLng = 140 / (111320 * cosLat);
+  const minCy = Math.floor((centerLat - radiusMeters / 111320) / STREAM_CELL_DEG_LAT) - 1;
+  const maxCy = Math.floor((centerLat + radiusMeters / 111320) / STREAM_CELL_DEG_LAT) + 1;
+  const minCx = Math.floor((centerLng - radiusMeters / (111320 * cosLat)) / cellDegLng) - 1;
+  const maxCx = Math.floor((centerLng + radiusMeters / (111320 * cosLat)) / cellDegLng) + 1;
+
+  const result: WorldStreamNode[] = [];
+
+  for (let cy = minCy; cy <= maxCy; cy++) {
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const h1 = seededCellHash(cx, cy, 1);
+      const h2 = seededCellHash(cx, cy, 2);
+      const h3 = seededCellHash(cx, cy, 3);
+      const h4 = seededCellHash(cx, cy, 4);
+
+      const lat = Number(((cy + 0.15 + h1 * 0.7) * STREAM_CELL_DEG_LAT).toFixed(6));
+      const lng = Number(((cx + 0.15 + h2 * 0.7) * cellDegLng).toFixed(6));
+
+      if (haversineMeters(centerLat, centerLng, lat, lng) > radiusMeters) continue;
+
+      // Skip overlap with authored Harbor Plaza starter district nodes
+      const insideStarter = scene.nodes.some((n) => {
+        const ng = tileToGps(scene, n.x, n.y);
+        return haversineMeters(ng.lat, ng.lng, lat, lng) < 42;
+      });
+      if (insideStarter) continue;
+
+      const kind = STREAM_KINDS[Math.floor(h3 * STREAM_KINDS.length) % STREAM_KINDS.length];
+      const names = STREAM_NAMES[kind];
+      const name = names[Math.floor(h4 * names.length) % names.length];
+      const tier = (h4 > 0.78 ? 3 : h4 > 0.35 ? 2 : 1) as 1 | 2 | 3;
+      const primaryResource = STREAM_RESOURCES[Math.floor(h1 * STREAM_RESOURCES.length) % STREAM_RESOURCES.length];
+      const secondaryResource = STREAM_RESOURCES[(Math.floor(h2 * STREAM_RESOURCES.length) + 1) % STREAM_RESOURCES.length];
+      const wt = gpsToWorldTile(scene, lat, lng);
+
+      result.push({
+        id: `wsn_${cy}_${cx}`,
+        name,
+        kind,
+        x: Number(wt.x.toFixed(2)),
+        y: Number(wt.y.toFixed(2)),
+        lat,
+        lng,
+        tier,
+        baseCooldownSec: tier === 3 ? 35 : tier === 2 ? 25 : 18,
+        baseYield: tier === 3 ? 3 : tier === 2 ? 2 : 1,
+        primaryResource,
+        secondaryResource,
+        description: `World landmark streamed within ${VIEW_RADIUS_METERS}m horizon.`,
+      });
+    }
+  }
+
+  return result;
 }
 
 /**

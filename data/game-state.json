@@ -113,31 +113,31 @@
       "reputation": 8,
       "mountUnlocked": false,
       "mountEquipped": false,
-      "revision": 9,
+      "revision": 11,
       "sceneId": "harbor-plaza",
-      "x": 3,
-      "y": 1,
-      "lat": 37.79647,
-      "lng": -122.394519,
-      "level": 2,
-      "xp": 67,
-      "totalXp": 167,
-      "hp": 110,
-      "maxHp": 110,
+      "x": 7,
+      "y": 7,
+      "lat": 37.7955,
+      "lng": -122.3937,
+      "level": 3,
+      "xp": 73,
+      "totalXp": 465,
+      "hp": 120,
+      "maxHp": 120,
       "armor": 25,
       "maxArmor": 25,
       "lives": 3,
       "maxLives": 3,
-      "gold": 65,
-      "distanceMeters": 261.7,
+      "gold": 203,
+      "distanceMeters": 594.7,
       "totalGathers": 1,
       "totalSignalsLogged": 0,
       "totalEnemiesCleared": 0,
       "skills": {
         "scouting": {
-          "level": 1,
-          "xp": 49,
-          "totalXp": 49
+          "level": 2,
+          "xp": 93,
+          "totalXp": 153
         },
         "signalTuning": {
           "level": 1,
@@ -151,15 +151,15 @@
         },
         "cartography": {
           "level": 2,
-          "xp": 38,
-          "totalXp": 98
+          "xp": 112,
+          "totalXp": 172
         }
       },
       "resources": {
-        "scrapAlloys": 2,
-        "signalShards": 5,
-        "opticLenses": 1,
-        "mapInk": 1
+        "scrapAlloys": 27,
+        "signalShards": 23,
+        "opticLenses": 11,
+        "mapInk": 9
       },
       "items": {
         "healthPotion": 2,
@@ -252,9 +252,21 @@
       "lastSignalLogAt": 0,
       "lastBonusSupplyAt": 0,
       "lastHazardHitAt": 0,
-      "lastActiveAt": 1797680936695,
+      "lastActiveAt": 1797684012190,
       "createdAt": 1797680912983,
       "journal": [
+        {
+          "id": "6c7c8a11-421d-46a3-9dff-6359f3653642",
+          "timestamp": 1797684012190,
+          "kind": "move",
+          "message": "Logged in at Harbor Plaza."
+        },
+        {
+          "id": "5c7d40f1-a20e-4f1d-ab59-a34825055e64",
+          "timestamp": 1797684012190,
+          "kind": "idle",
+          "message": "Idle patrol returned +298 XP and +138 Gold."
+        },
         {
           "id": "b6e45284-da6d-41b5-b8c9-c350fa19c70e",
           "timestamp": 1797680936695,
@@ -291,7 +303,16 @@
           "kind": "move",
           "message": "Arrived at Harbor Plaza. Tap streets to explore and reveal the map."
         }
-      ]
+      ],
+      "relocateOnNextLogin": false,
+      "homeAnchor": {
+        "x": 7,
+        "y": 7,
+        "lat": 37.7955,
+        "lng": -122.3937,
+        "source": "spawn",
+        "setAt": 1797684012190
+      }
     },
     "test_checkin_01": {
       "playerId": "test_checkin_01",
@@ -483,6 +504,136 @@
         {
           "id": "1616a03f-fc45-47e7-89aa-266686ea1acb",
           "timestamp": 1797681036116,
+          "kind": "move",
+          "message": "Arrived at Harbor Plaza. Tap streets to explore and reveal the map."
+        }
+      ]
+    },
+    "test_world_244m": {
+      "playerId": "test_world_244m",
+      "displayName": "Explorer",
+      "classId": "pathfinder",
+      "realmId": "harbor-standard",
+      "reputation": 0,
+      "mountUnlocked": false,
+      "mountEquipped": false,
+      "revision": 4,
+      "sceneId": "harbor-plaza",
+      "x": 1281180.26,
+      "y": 13075.35,
+      "lat": 35.6824,
+      "lng": 139.7675,
+      "level": 1,
+      "xp": 23,
+      "totalXp": 23,
+      "hp": 100,
+      "maxHp": 100,
+      "armor": 25,
+      "maxArmor": 25,
+      "lives": 3,
+      "maxLives": 3,
+      "gold": 25,
+      "distanceMeters": 138.2,
+      "totalGathers": 0,
+      "totalSignalsLogged": 0,
+      "totalEnemiesCleared": 0,
+      "skills": {
+        "scouting": {
+          "level": 1,
+          "xp": 27,
+          "totalXp": 27
+        },
+        "signalTuning": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        },
+        "salvaging": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        },
+        "cartography": {
+          "level": 1,
+          "xp": 0,
+          "totalXp": 0
+        }
+      },
+      "resources": {
+        "scrapAlloys": 2,
+        "signalShards": 2,
+        "opticLenses": 1,
+        "mapInk": 1
+      },
+      "items": {
+        "healthPotion": 1,
+        "fieldVest": 0,
+        "relayKey": 0,
+        "signalMagnet": 0,
+        "speedBoost": 1,
+        "phaseShield": 0,
+        "blinkTether": 0
+      },
+      "nodeCooldowns": {},
+      "revealedTiles": [
+        "6,5",
+        "7,5",
+        "8,5",
+        "5,6",
+        "6,6",
+        "7,6",
+        "8,6",
+        "9,6",
+        "5,7",
+        "6,7",
+        "7,7",
+        "8,7",
+        "9,7",
+        "5,8",
+        "6,8",
+        "7,8",
+        "8,8",
+        "9,8",
+        "6,9",
+        "7,9",
+        "8,9"
+      ],
+      "activatedLevers": [],
+      "collectedPickups": [],
+      "clearedEnemies": {},
+      "claimedQuests": [],
+      "activeBuffs": [],
+      "timedChallenge": null,
+      "lastSignalLogAt": 0,
+      "lastBonusSupplyAt": 0,
+      "lastHazardHitAt": 0,
+      "lastActiveAt": 1797684051146,
+      "createdAt": 1797684051040,
+      "relocateOnNextLogin": false,
+      "homeAnchor": {
+        "x": 1281178.3,
+        "y": 13082.77,
+        "lat": 35.6812,
+        "lng": 139.7671,
+        "source": "gps",
+        "setAt": 1797684051115
+      },
+      "journal": [
+        {
+          "id": "6c30a2b0-9090-489d-9141-9cd82856d1d8",
+          "timestamp": 1797684051115,
+          "kind": "move",
+          "message": "Logged in at your GPS check-in location."
+        },
+        {
+          "id": "27e2eb2c-6de0-4dfc-b6fe-73768d1ea876",
+          "timestamp": 1797684051040,
+          "kind": "move",
+          "message": "Logged out. Character will appear at your next login location."
+        },
+        {
+          "id": "664b0430-d212-4aeb-b889-a95d603718b4",
+          "timestamp": 1797684051040,
           "kind": "move",
           "message": "Arrived at Harbor Plaza. Tap streets to explore and reveal the map."
         }

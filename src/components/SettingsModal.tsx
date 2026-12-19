@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Monitor, Smartphone, Volume2, VolumeX, X } from 'lucide-react';
 import { apiClient } from '../game/apiClient';
+import type { DeviceClass } from '../game/orientation';
 import { BIOME_PALETTES } from '../shared/gameMath';
 import { DATABASE_SCHEMA, SCHEMA_VERSION } from '../shared/schema';
 import type { PlayerState } from '../shared/types';
@@ -10,6 +11,7 @@ interface SettingsModalProps {
   googleUser: { displayName: string | null; email: string | null; photoURL: string | null } | null;
   muted: boolean;
   isPortraitFrame: boolean;
+  deviceClass: DeviceClass;
   onGoogleSignIn: () => void;
   onSignOut: () => void;
   onLogout: () => void;
@@ -25,6 +27,7 @@ export function SettingsModal({
   googleUser,
   muted,
   isPortraitFrame,
+  deviceClass,
   onGoogleSignIn,
   onSignOut,
   onLogout,
@@ -176,23 +179,33 @@ export function SettingsModal({
 
           {/* Orientation Preview & Audio */}
           <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={onTogglePortraitFrame}
-              className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
-            >
-              {isPortraitFrame ? (
-                <>
-                  <Monitor className="h-4 w-4 text-teal-700" aria-hidden="true" />
-                  Switch Landscape
-                </>
-              ) : (
-                <>
-                  <Smartphone className="h-4 w-4 text-teal-700" aria-hidden="true" />
-                  Preview Portrait
-                </>
-              )}
-            </button>
+            {deviceClass === 'mobile' ? (
+              <div
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-semibold text-teal-900"
+                title="Mobile rotation is locked to portrait"
+              >
+                <Smartphone className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                Locked: Portrait
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onTogglePortraitFrame}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+              >
+                {isPortraitFrame ? (
+                  <>
+                    <Monitor className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                    Default Landscape
+                  </>
+                ) : (
+                  <>
+                    <Smartphone className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                    Preview Portrait
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"

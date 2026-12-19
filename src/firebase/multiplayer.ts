@@ -149,6 +149,8 @@ export function subscribeRealmPresence(
           level: Number(d.level ?? 1),
           x: Number(d.x ?? 7),
           y: Number(d.y ?? 7),
+          lat: typeof d.lat === 'number' && Number.isFinite(d.lat) ? d.lat : undefined,
+          lng: typeof d.lng === 'number' && Number.isFinite(d.lng) ? d.lng : undefined,
           mountEquipped: Boolean(d.mountEquipped),
           lastActiveAt,
         });

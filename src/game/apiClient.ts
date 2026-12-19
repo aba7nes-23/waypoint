@@ -66,12 +66,16 @@ export const apiClient = {
     x: number,
     y: number,
     expectedRevision: number,
-    isBlink = false
+    isBlink = false,
+    lat?: number,
+    lng?: number
   ): Promise<WorldResponse> {
     return postJson<WorldResponse>('/api/move', {
       playerId,
       x,
       y,
+      lat,
+      lng,
       expectedRevision,
       actionId: makeActionId(),
       isBlink,

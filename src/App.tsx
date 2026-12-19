@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { type User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { CatchUpModal } from './components/CatchUpModal';
 import { GearDrawer } from './components/GearDrawer';
-import { type ActiveDrawer, HudOverlay } from './components/HudOverlay';
+import { HudOverlay, type ActiveDrawer } from './components/HudOverlay';
+import { OrientationGuard } from './components/OrientationGuard';
 import { QuestsDrawer } from './components/QuestsDrawer';
 import { SatelliteWorldMap } from './components/SatelliteWorldMap';
 import { SettingsModal } from './components/SettingsModal';
@@ -26,7 +27,8 @@ import {
 } from './firebase/multiplayer';
 import { apiClient, getOrCreatePlayerId } from './game/apiClient';
 import { soundEngine } from './game/audio';
-import { gpsToTile } from './shared/gameMath';
+import { useDeviceOrientation } from './game/orientation';
+import { gpsToWorldTile } from './shared/gameMath';
 import { DEFAULT_SCENE_ID, getSceneById } from './shared/scene';
 import type {
   ChatMessage,
@@ -94,6 +96,8 @@ export default function App() {
   const [mapLayer, setMapLayer] = useState<'satellite' | 'hybrid'>('satellite');
   const [muted, setMuted] = useState(false);
   const [isPortraitFrame, setIsPortraitFrame] = useState(false);
+  const orientation = useDeviceOrientation();
+  const effectivePortraitFrame = orientation.deviceClass === 'mobile' ? false : isPortraitFrame;
   const [gpsActive, setGpsActive] = useState(false);
   const [gpsStatus, setGpsStatus] = useState('Using click-to-move GPS emulation on Satellite view.');
   const [toast, setToast] = useState<string | null>(null);
@@ -408,7 +412,7 @@ export default function App() {
   }, [phase, activeDrawer, activeNpc, blinkMode, showToast]);
 
   const handleMoveCommit = useCallback(
-    async (x: number, y: number, isBlink: boolean) => {
+    async (x: number, y: number, isBlink: boolean, lat?: number, lng?: number) => {
       const current = playerRef.current;
       if (!current) return;
       try {
@@ -416,7 +420,7 @@ export default function App() {
           soundEngine.blink();
           setBlinkMode(false);
         }
-        const res = await apiClient.move(playerIdRef.current, x, y, current.revision, isBlink);
+        const res = await apiClient.move(playerIdRef.current, x, y, current.revision, isBlink, lat, lng);
         applyServerResponse(res);
       } catch {
         showToast('Connection interrupted while syncing move.');
@@ -512,8 +516,14 @@ export default function App() {
       (pos) => {
         setGpsActive(true);
         setGpsStatus(`Live GPS lock (±${Math.round(pos.coords.accuracy)}m).`);
-        const mapped = gpsToTile(scene, pos.coords.latitude, pos.coords.longitude);
-        void handleMoveCommit(Math.round(mapped.x), Math.round(mapped.y), false);
+        const mapped = gpsToWorldTile(scene, pos.coords.latitude, pos.coords.longitude);
+        void handleMoveCommit(
+          Number(mapped.x.toFixed(2)),
+          Number(mapped.y.toFixed(2)),
+          false,
+          pos.coords.latitude,
+          pos.coords.longitude
+        );
       },
       () => {
         setGpsActive(false);
@@ -681,9 +691,15 @@ export default function App() {
   return (
     <div
       className={`relative h-screen w-screen overflow-hidden bg-slate-900 ${
-        isPortraitFrame ? 'flex items-center justify-center' : ''
+        effectivePortraitFrame ? 'flex items-center justify-center' : ''
       }`}
     >
+      {/* Orientation lock: mobile locked to portrait, tablet/PC/laptop default to landscape */}
+      <OrientationGuard
+        mustRotateToPortrait={orientation.mustRotateToPortrait}
+        shouldSuggestLandscape={orientation.shouldSuggestLandscape}
+      />
+
       {/* Case A: Google Maps Platform Demo Key Quota Banner */}
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center fixed top-0 inset-x-0 z-50 shadow-sm">
@@ -705,7 +721,7 @@ export default function App() {
       {/* Full-screen Google Maps Satellite World */}
       <div
         className={`relative overflow-hidden ${
-          isPortraitFrame
+          effectivePortraitFrame
             ? 'h-[min(812px,96vh)] w-[min(390px,96vw)] rounded-3xl border-4 border-slate-800 shadow-2xl'
             : 'h-full w-full'
         }`}
@@ -756,7 +772,7 @@ export default function App() {
             activeDrawer={activeDrawer}
             blinkMode={blinkMode}
             gpsActive={gpsActive}
-            isPortraitFrame={isPortraitFrame}
+            isPortraitFrame={effectivePortraitFrame || orientation.deviceClass === 'mobile'}
             toast={toast}
             onSelectDrawer={setActiveDrawer}
             onToggleBlink={toggleBlink}
@@ -872,12 +888,16 @@ export default function App() {
             player={player}
             googleUser={googleUser}
             muted={muted}
-            isPortraitFrame={isPortraitFrame}
+            isPortraitFrame={effectivePortraitFrame}
+            deviceClass={orientation.deviceClass}
             onGoogleSignIn={handleGoogleSignIn}
             onSignOut={handleSignOut}
             onLogout={handleGuestLogout}
             onToggleMute={() => setMuted(soundEngine.toggleMute())}
-            onTogglePortraitFrame={() => setIsPortraitFrame((v) => !v)}
+            onTogglePortraitFrame={() => {
+              if (orientation.deviceClass === 'mobile') return;
+              setIsPortraitFrame((v) => !v);
+            }}
             onRename={handleRename}
             onReset={handleReset}
             onClose={() => setActiveDrawer(null)}

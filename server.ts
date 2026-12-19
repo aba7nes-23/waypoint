@@ -92,13 +92,15 @@ app.post('/api/logout', (req, res) => {
   dedicatedServer.broadcastPeers(result.player.realmId, gameStore.getRealmPeers(result.player.realmId));
 });
 
-// Move / click-to-move / GPS walk sync
+// Move / click-to-move / GPS walk sync (worldwide coordinates within 244m horizon)
 app.post('/api/move', (req, res) => {
-  const { playerId, x, y, expectedRevision, actionId, isBlink } = req.body ?? {};
+  const { playerId, x, y, lat, lng, expectedRevision, actionId, isBlink } = req.body ?? {};
   const result = gameStore.movePlayer({
     playerId,
     x: Number(x),
     y: Number(y),
+    lat: typeof lat === 'number' ? lat : undefined,
+    lng: typeof lng === 'number' ? lng : undefined,
     expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined,
     actionId: typeof actionId === 'string' ? actionId : undefined,
     isBlink: Boolean(isBlink),
