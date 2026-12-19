@@ -76,11 +76,20 @@ app.get('/api/world', (req, res) => {
   res.json(result);
 });
 
-// Start / resume session with offline idle catch-up
+// Start / resume session with offline idle catch-up & next-login location check-in
 app.post('/api/session', (req, res) => {
-  const { playerId, displayName } = req.body ?? {};
-  const result = gameStore.startSession(playerId, displayName);
+  const { playerId, displayName, loginLocation } = req.body ?? {};
+  const result = gameStore.startSession(playerId, displayName, loginLocation);
   res.json(result);
+  dedicatedServer.broadcastPeers(result.player.realmId, gameStore.getRealmPeers(result.player.realmId));
+});
+
+// Explicit logout marks player to spawn at their next login location
+app.post('/api/logout', (req, res) => {
+  const { playerId } = req.body ?? {};
+  const result = gameStore.logoutPlayer(playerId);
+  res.json(result);
+  dedicatedServer.broadcastPeers(result.player.realmId, gameStore.getRealmPeers(result.player.realmId));
 });
 
 // Move / click-to-move / GPS walk sync

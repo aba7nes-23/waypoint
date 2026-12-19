@@ -1,0 +1,150 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidRealm(realmId) {
+      return realmId in ['harbor-standard', 'harbor-quiet', 'harbor-rush'];
+    }
+    function isValidClass(classId) {
+      return classId in ['pathfinder', 'signalist', 'scavenger'];
+    }
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 22;
+    }
+    function isFiniteCoord(v, minVal, maxVal) {
+      return (v is int || v is float) && v >= minVal && v <= maxVal;
+    }
+
+    // --- Validation Blueprints (mirror firebase-blueprint.json verbatim) ---
+    function isValidPlayerProfile(data, uid) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'classId', 'realmId',
+        'level', 'xp', 'totalXp', 'gold', 'reputation',
+        'mountUnlocked', 'mountEquipped', 'x', 'y', 'lat', 'lng', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'classId', 'realmId',
+        'level', 'xp', 'totalXp', 'hp', 'maxHp', 'armor', 'maxArmor', 'lives',
+        'gold', 'reputation', 'mountUnlocked', 'mountEquipped',
+        'x', 'y', 'lat', 'lng',
+        'distanceMeters', 'totalGathers', 'totalSignalsLogged', 'totalEnemiesCleared',
+        'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == uid && isValidId(data.uid) &&
+      isValidDisplayName(data.displayName) &&
+      isValidClass(data.classId) &&
+      isValidRealm(data.realmId) &&
+      isFiniteCoord(data.level, 1, 100) &&
+      isFiniteCoord(data.xp, 0, 10000000) &&
+      isFiniteCoord(data.totalXp, 0, 100000000) &&
+      isFiniteCoord(data.gold, 0, 10000000) &&
+      isFiniteCoord(data.reputation, 0, 1000000) &&
+      data.mountUnlocked is bool &&
+      data.mountEquipped is bool &&
+      isFiniteCoord(data.x, 0, 40) &&
+      isFiniteCoord(data.y, 0, 40) &&
+      isFiniteCoord(data.lat, -90, 90) &&
+      isFiniteCoord(data.lng, -180, 180) &&
+      (!('hp' in data) || isFiniteCoord(data.hp, 0, 10000)) &&
+      (!('maxHp' in data) || isFiniteCoord(data.maxHp, 1, 10000)) &&
+      (!('armor' in data) || isFiniteCoord(data.armor, 0, 10000)) &&
+      (!('maxArmor' in data) || isFiniteCoord(data.maxArmor, 0, 10000)) &&
+      (!('lives' in data) || isFiniteCoord(data.lives, 0, 99)) &&
+      (!('distanceMeters' in data) || isFiniteCoord(data.distanceMeters, 0, 100000000)) &&
+      (!('totalGathers' in data) || isFiniteCoord(data.totalGathers, 0, 10000000)) &&
+      (!('totalSignalsLogged' in data) || isFiniteCoord(data.totalSignalsLogged, 0, 10000000)) &&
+      (!('totalEnemiesCleared' in data) || isFiniteCoord(data.totalEnemiesCleared, 0, 10000000)) &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidPresence(data, realmId, uid) {
+      return data.keys().hasAll([
+        'uid', 'realmId', 'displayName', 'classId',
+        'level', 'x', 'y', 'lat', 'lng', 'mountEquipped', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'realmId', 'displayName', 'classId',
+        'level', 'x', 'y', 'lat', 'lng', 'mountEquipped', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == uid && isValidId(data.uid) &&
+      data.realmId is string && data.realmId == realmId && isValidRealm(data.realmId) &&
+      isValidDisplayName(data.displayName) &&
+      isValidClass(data.classId) &&
+      isFiniteCoord(data.level, 1, 100) &&
+      isFiniteCoord(data.x, 0, 40) &&
+      isFiniteCoord(data.y, 0, 40) &&
+      isFiniteCoord(data.lat, -90, 90) &&
+      isFiniteCoord(data.lng, -180, 180) &&
+      data.mountEquipped is bool &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidChatMessage(data, realmId) {
+      return data.keys().hasAll(['realmId', 'authorId', 'author', 'classId', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['realmId', 'authorId', 'author', 'classId', 'text', 'createdAt']) &&
+        data.realmId is string && data.realmId == realmId && isValidRealm(data.realmId) &&
+        data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId) &&
+        isValidDisplayName(data.author) &&
+        isValidClass(data.classId) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 160 &&
+        data.createdAt == request.time;
+    }
+
+    // --- Collection 1: Private owner-only cloud save snapshots (no PII stored) ---
+    match /players/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(uid) && isOwner(uid) &&
+        isValidPlayerProfile(incoming(), uid);
+      allow update: if isVerified() && isValidId(uid) && isOwner(uid) &&
+        isValidPlayerProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'classId', 'realmId',
+          'level', 'xp', 'totalXp', 'hp', 'maxHp', 'armor', 'maxArmor', 'lives',
+          'gold', 'reputation', 'mountUnlocked', 'mountEquipped',
+          'x', 'y', 'lat', 'lng',
+          'distanceMeters', 'totalGathers', 'totalSignalsLogged', 'totalEnemiesCleared',
+          'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(uid) && isOwner(uid);
+    }
+
+    // --- Collection 2: Live multiplayer realm presence (strictly no PII) ---
+    match /realms/{realmId}/presence/{uid} {
+      allow get: if isSignedIn() && isValidRealm(realmId) && isValidId(uid);
+      allow list: if isSignedIn() && isValidRealm(realmId) && existing().realmId == realmId;
+      allow create: if isVerified() && isValidRealm(realmId) && isValidId(uid) && isOwner(uid) &&
+        isValidPresence(incoming(), realmId, uid);
+      allow update: if isVerified() && isValidRealm(realmId) && isValidId(uid) && isOwner(uid) &&
+        isValidPresence(incoming(), realmId, uid) &&
+        incoming().uid == existing().uid &&
+        incoming().realmId == existing().realmId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'classId', 'level', 'x', 'y', 'lat', 'lng', 'mountEquipped', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidRealm(realmId) && isValidId(uid) && isOwner(uid);
+    }
+
+    // --- Collection 3: Append-only live realm chat ---
+    match /realms/{realmId}/chat/{messageId} {
+      allow get: if isSignedIn() && isValidRealm(realmId) && isValidId(messageId);
+      allow list: if isSignedIn() && isValidRealm(realmId) && existing().realmId == realmId;
+      allow create: if isVerified() && isValidRealm(realmId) && isValidId(messageId) &&
+        isValidChatMessage(incoming(), realmId);
+      allow update, delete: if false;
+    }
+  }
+}

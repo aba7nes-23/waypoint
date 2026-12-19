@@ -1,0 +1,162 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private owner-only Waypoint explorer cloud save snapshot (no email or PII stored).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 22
+        },
+        "classId": {
+          "type": "string",
+          "enum": ["pathfinder", "signalist", "scavenger"]
+        },
+        "realmId": {
+          "type": "string",
+          "enum": ["harbor-standard", "harbor-quiet", "harbor-rush"]
+        },
+        "level": { "type": "number" },
+        "xp": { "type": "number" },
+        "totalXp": { "type": "number" },
+        "hp": { "type": "number" },
+        "maxHp": { "type": "number" },
+        "armor": { "type": "number" },
+        "maxArmor": { "type": "number" },
+        "lives": { "type": "number" },
+        "gold": { "type": "number" },
+        "reputation": { "type": "number" },
+        "mountUnlocked": { "type": "boolean" },
+        "mountEquipped": { "type": "boolean" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "distanceMeters": { "type": "number" },
+        "totalGathers": { "type": "number" },
+        "totalSignalsLogged": { "type": "number" },
+        "totalEnemiesCleared": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "classId",
+        "realmId",
+        "level",
+        "xp",
+        "totalXp",
+        "gold",
+        "reputation",
+        "mountUnlocked",
+        "mountEquipped",
+        "x",
+        "y",
+        "lat",
+        "lng",
+        "updatedAt"
+      ]
+    },
+    "RealmPresence": {
+      "title": "RealmPresence",
+      "description": "Live public-in-realm explorer position marker for online multiplayer (no email or PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "realmId": {
+          "type": "string",
+          "enum": ["harbor-standard", "harbor-quiet", "harbor-rush"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 22
+        },
+        "classId": {
+          "type": "string",
+          "enum": ["pathfinder", "signalist", "scavenger"]
+        },
+        "level": { "type": "number" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "mountEquipped": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "realmId",
+        "displayName",
+        "classId",
+        "level",
+        "x",
+        "y",
+        "lat",
+        "lng",
+        "mountEquipped",
+        "updatedAt"
+      ]
+    },
+    "RealmChatMessage": {
+      "title": "RealmChatMessage",
+      "description": "Append-only realm chat message synced live across online players.",
+      "type": "object",
+      "properties": {
+        "realmId": {
+          "type": "string",
+          "enum": ["harbor-standard", "harbor-quiet", "harbor-rush"]
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 22
+        },
+        "classId": {
+          "type": "string",
+          "enum": ["pathfinder", "signalist", "scavenger"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["realmId", "authorId", "author", "classId", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": {
+      "schema": { "$ref": "PlayerProfile" },
+      "description": "Owner-only cloud save snapshots for signed-in Google explorers."
+    },
+    "/realms/{realmId}/presence/{uid}": {
+      "schema": { "$ref": "RealmPresence" },
+      "description": "Live multiplayer map positions scoped to a specific realm."
+    },
+    "/realms/{realmId}/chat/{messageId}": {
+      "schema": { "$ref": "RealmChatMessage" },
+      "description": "Append-only real-time realm chat messages."
+    }
+  }
+}

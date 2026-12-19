@@ -60,6 +60,23 @@ export interface PeerMarker {
   lastActiveAt: number;
 }
 
+export interface LoginLocation {
+  lat?: number;
+  lng?: number;
+  x?: number;
+  y?: number;
+  source?: 'gps' | 'manual' | 'spawn';
+}
+
+export interface HomeAnchor {
+  x: number;
+  y: number;
+  lat: number;
+  lng: number;
+  source: 'gps' | 'manual' | 'spawn';
+  setAt: number;
+}
+
 export interface ActiveBuff {
   type: BuffType;
   label: string;
@@ -101,6 +118,7 @@ export interface SignalNodeDef {
   secondaryResource: ResourceId;
   description: string;
   secretOnly?: boolean;
+  secretLeverId?: string;
   spriteSlot?: string;
 }
 
@@ -160,6 +178,7 @@ export interface GroundPickupDef {
   kind: 'gold' | 'potion' | 'key' | 'speed' | 'magnet' | 'shield';
   amount: number;
   secretOnly?: boolean;
+  secretLeverId?: string;
 }
 
 export interface QuestDef {
@@ -283,6 +302,8 @@ export interface PlayerState {
   lastHazardHitAt: number;
   lastActiveAt: number;
   createdAt: number;
+  relocateOnNextLogin?: boolean;
+  homeAnchor?: HomeAnchor;
   journal: JournalEntry[];
 }
 

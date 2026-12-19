@@ -1,6 +1,7 @@
 import type {
   ChatMessage,
   ExplorerClass,
+  LoginLocation,
   PeerMarker,
   RealmId,
   SignalSource,
@@ -42,8 +43,16 @@ async function postJson<T>(url: string, body: Record<string, unknown>): Promise<
 }
 
 export const apiClient = {
-  async startSession(playerId: string, displayName?: string): Promise<WorldResponse> {
-    return postJson<WorldResponse>('/api/session', { playerId, displayName });
+  async startSession(
+    playerId: string,
+    displayName?: string,
+    loginLocation?: LoginLocation
+  ): Promise<WorldResponse> {
+    return postJson<WorldResponse>('/api/session', { playerId, displayName, loginLocation });
+  },
+
+  async logout(playerId: string): Promise<WorldResponse> {
+    return postJson<WorldResponse>('/api/logout', { playerId });
   },
 
   async fetchWorld(playerId: string): Promise<WorldResponse> {

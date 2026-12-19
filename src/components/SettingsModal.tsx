@@ -7,8 +7,12 @@ import type { PlayerState } from '../shared/types';
 
 interface SettingsModalProps {
   player: PlayerState;
+  googleUser: { displayName: string | null; email: string | null; photoURL: string | null } | null;
   muted: boolean;
   isPortraitFrame: boolean;
+  onGoogleSignIn: () => void;
+  onSignOut: () => void;
+  onLogout: () => void;
   onToggleMute: () => void;
   onTogglePortraitFrame: () => void;
   onRename: (name: string) => void;
@@ -18,8 +22,12 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   player,
+  googleUser,
   muted,
   isPortraitFrame,
+  onGoogleSignIn,
+  onSignOut,
+  onLogout,
   onToggleMute,
   onTogglePortraitFrame,
   onRename,
@@ -68,6 +76,78 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          {/* Google Account */}
+          <section className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            {googleUser ? (
+              <>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {googleUser.photoURL && (
+                    <img
+                      src={googleUser.photoURL}
+                      alt=""
+                      className="h-7 w-7 rounded-full object-cover shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {googleUser.displayName ?? 'Google Account'}
+                    </div>
+                    <div className="text-[11px] text-teal-800 truncate">
+                      Online multiplayer &amp; cloud sync active
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 shrink-0 cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900">Playing as Guest</div>
+                  <div className="text-[11px] text-slate-500">Sign in with Google for live multiplayer &amp; sync.</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Log Out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onGoogleSignIn}
+                    className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Check-in Anchor Info */}
+          {player.homeAnchor && (
+            <section className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">Check-in Anchor</span>
+                <span className="font-mono-num text-[11px] text-amber-900">
+                  Tile ({player.homeAnchor.x}, {player.homeAnchor.y}) ·{' '}
+                  {player.homeAnchor.source === 'gps' ? 'GPS' : player.homeAnchor.source === 'manual' ? 'Pinned' : 'Harbor Plaza'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-amber-800">
+                Walk freely while logged in. Logging out moves your character to where you log on next.
+              </p>
+            </section>
+          )}
+
           {/* Explorer Name */}
           <form
             onSubmit={(e) => {

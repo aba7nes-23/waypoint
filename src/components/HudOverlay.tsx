@@ -11,7 +11,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { getGatherRadius, tileKey, xpForNextLevel } from '../shared/gameMath';
+import { getGatherRadius, getQuestProgress, tileKey, xpForNextLevel } from '../shared/gameMath';
 import type {
   ActiveBuff,
   DensitySnapshot,
@@ -70,7 +70,7 @@ export function HudOverlay({
   const reach = getGatherRadius(player, serverNow);
 
   const nearbyNode = scene.nodes.find((n) => {
-    if (n.secretOnly && !player.activatedLevers.includes('lever_pier_valve')) return false;
+    if (n.secretOnly && !player.activatedLevers.includes(n.secretLeverId ?? 'lever_pier_valve')) return false;
     return Math.hypot(n.x - localPos.x, n.y - localPos.y) <= reach + 0.15;
   });
   const nearbyLever = scene.levers.find(
@@ -80,11 +80,7 @@ export function HudOverlay({
 
   const claimableQuests = scene.quests.filter((q) => {
     if (player.claimedQuests.includes(q.id)) return false;
-    if (q.id === 'q_main_gather') return player.totalGathers >= q.target;
-    if (q.id === 'q_side_fog') return revealedPct >= q.target;
-    if (q.id === 'q_side_secret') return player.activatedLevers.includes('lever_pier_valve');
-    if (q.id === 'q_side_signal') return player.totalSignalsLogged >= q.target;
-    return false;
+    return getQuestProgress(q.id, player, totalTiles) >= q.target;
   }).length;
 
   const activeBuffs: ActiveBuff[] = player.activeBuffs.filter((b) => b.expiresAt > serverNow);
@@ -183,7 +179,7 @@ export function HudOverlay({
               })}
               {scene.nodes.map((n) => {
                 if (!revealedSet.has(tileKey(n.x, n.y))) return null;
-                if (n.secretOnly && !player.activatedLevers.includes('lever_pier_valve')) return null;
+                if (n.secretOnly && !player.activatedLevers.includes(n.secretLeverId ?? 'lever_pier_valve')) return null;
                 const ready = (player.nodeCooldowns[n.id] ?? 0) <= serverNow;
                 const c = !ready
                   ? '#94A3B8'

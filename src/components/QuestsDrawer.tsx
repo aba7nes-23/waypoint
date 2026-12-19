@@ -1,5 +1,5 @@
 import { CheckCircle2, Timer, X } from 'lucide-react';
-import { ITEM_META } from '../shared/gameMath';
+import { ITEM_META, getQuestProgress } from '../shared/gameMath';
 import type { PlayerState, SceneDef } from '../shared/types';
 
 interface QuestsDrawerProps {
@@ -79,11 +79,7 @@ export function QuestsDrawer({
           <h3 className="text-xs font-semibold text-slate-500">District Objectives</h3>
           {scene.quests.map((q) => {
             const claimed = player.claimedQuests.includes(q.id);
-            let progress = 0;
-            if (q.id === 'q_main_gather') progress = player.totalGathers;
-            if (q.id === 'q_side_fog') progress = revealedPct;
-            if (q.id === 'q_side_secret') progress = player.activatedLevers.includes('lever_pier_valve') ? 1 : 0;
-            if (q.id === 'q_side_signal') progress = player.totalSignalsLogged;
+            const progress = getQuestProgress(q.id, player, scene.gridSize * scene.gridSize);
             const capped = Math.min(q.target, progress);
             const pct = Math.min(100, Math.round((capped / q.target) * 100));
             const done = progress >= q.target;

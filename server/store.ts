@@ -10,11 +10,14 @@ import {
   applySkillXp,
   computeDensitySnapshot,
   computeNewlyRevealedTiles,
+  findNearestWalkableTile,
   getCooldownMultiplier,
   getCritChance,
   getGatherRadius,
+  getQuestProgress,
   getRareChance,
   getRevealRadius,
+  gpsToTile,
   hasBuff,
   tileKey,
   tileToGps,
@@ -25,6 +28,7 @@ import type {
   ChatMessage,
   ExplorerClass,
   JournalEntry,
+  LoginLocation,
   OfflineCatchUp,
   PeerMarker,
   PlayerState,
@@ -174,6 +178,15 @@ function createInitialPlayer(playerId: string, displayName: string, now: number)
     lastHazardHitAt: 0,
     lastActiveAt: now,
     createdAt: now,
+    relocateOnNextLogin: false,
+    homeAnchor: {
+      x: scene.spawn.x,
+      y: scene.spawn.y,
+      lat: gps.lat,
+      lng: gps.lng,
+      source: 'spawn',
+      setAt: now,
+    },
     journal: [
       makeJournal('move', 'Arrived at Harbor Plaza. Tap streets to explore and reveal the map.', now),
     ],
@@ -452,14 +465,76 @@ export class GameStore {
     return this.buildResponse(player, undefined, now);
   }
 
-  public startSession(playerId: unknown, displayName?: unknown): WorldResponse {
+  private resolveLoginSpot(
+    player: PlayerState,
+    loginLocation?: LoginLocation
+  ): { x: number; y: number; lat: number; lng: number; source: 'gps' | 'manual' | 'spawn' } {
+    const scene = getSceneById(player.sceneId);
+    const unlocked = getUnlockedSecretTiles(player);
+
+    if (
+      loginLocation &&
+      typeof loginLocation.lat === 'number' &&
+      typeof loginLocation.lng === 'number' &&
+      Number.isFinite(loginLocation.lat) &&
+      Number.isFinite(loginLocation.lng)
+    ) {
+      // Check raw distance from district origin before clamping so distant cities cleanly map to Harbor Plaza
+      const lngScale = Math.cos((scene.originLat * Math.PI) / 180) * 111320;
+      const rawDx = ((loginLocation.lng - scene.originLng) * lngScale) / scene.metersPerTile;
+      const rawDy = ((scene.originLat - loginLocation.lat) * 111320) / scene.metersPerTile;
+      const rawTileX = scene.spawn.x + rawDx;
+      const rawTileY = scene.spawn.y + rawDy;
+
+      if (
+        rawTileX >= -2 &&
+        rawTileX <= scene.gridSize + 1 &&
+        rawTileY >= -2 &&
+        rawTileY <= scene.gridSize + 1
+      ) {
+        const clamped = gpsToTile(scene, loginLocation.lat, loginLocation.lng);
+        const walkable = findNearestWalkableTile(scene, clamped.x, clamped.y, unlocked, 4) ?? scene.spawn;
+        const gps = tileToGps(scene, walkable.x, walkable.y);
+        return { x: walkable.x, y: walkable.y, lat: gps.lat, lng: gps.lng, source: 'gps' };
+      }
+    }
+
+    if (
+      loginLocation &&
+      typeof loginLocation.x === 'number' &&
+      typeof loginLocation.y === 'number' &&
+      Number.isFinite(loginLocation.x) &&
+      Number.isFinite(loginLocation.y)
+    ) {
+      const walkable = findNearestWalkableTile(scene, loginLocation.x, loginLocation.y, unlocked, 3) ?? scene.spawn;
+      const gps = tileToGps(scene, walkable.x, walkable.y);
+      return {
+        x: walkable.x,
+        y: walkable.y,
+        lat: gps.lat,
+        lng: gps.lng,
+        source: loginLocation.source === 'gps' ? 'gps' : 'manual',
+      };
+    }
+
+    const spawnGps = tileToGps(scene, scene.spawn.x, scene.spawn.y);
+    return { x: scene.spawn.x, y: scene.spawn.y, lat: spawnGps.lat, lng: spawnGps.lng, source: 'spawn' };
+  }
+
+  public startSession(
+    playerId: unknown,
+    displayName?: unknown,
+    loginLocation?: LoginLocation
+  ): WorldResponse {
     const now = Date.now();
+    const id = sanitizePlayerId(playerId);
+    const isNewPlayer = !this.db.players[id];
     const player = this.ensurePlayer(playerId, displayName);
     this.updateTimedChallengeExpiry(player, now);
 
     let catchUp: OfflineCatchUp | null = null;
     const elapsedSec = Math.floor((now - player.lastActiveAt) / 1000);
-    if (elapsedSec >= 35) {
+    if (!isNewPlayer && elapsedSec >= 35) {
       const cappedSec = Math.min(elapsedSec, 8 * 3600);
       const density = this.getCellDensity(player.sceneId, now);
       const minutes = cappedSec / 60;
@@ -499,9 +574,73 @@ export class GameStore {
       pushJournal(player, makeJournal('idle', `Idle patrol returned +${xpGain} XP and +${goldGain} Gold.`, now));
     }
 
+    // Relocate character to their new login spot when starting fresh, after explicit logout,
+    // or returning to a new session after being away (>= 60s).
+    let message: string | undefined;
+    const shouldRelocate =
+      isNewPlayer || Boolean(player.relocateOnNextLogin) || elapsedSec >= 60;
+
+    if (shouldRelocate) {
+      const scene = getSceneById(player.sceneId);
+      const spot = this.resolveLoginSpot(player, loginLocation);
+      const movedFromPrev =
+        Math.hypot(player.x - spot.x, player.y - spot.y) > 0.2 || Boolean(player.relocateOnNextLogin);
+
+      player.x = spot.x;
+      player.y = spot.y;
+      player.lat = spot.lat;
+      player.lng = spot.lng;
+      player.relocateOnNextLogin = false;
+      player.homeAnchor = {
+        x: spot.x,
+        y: spot.y,
+        lat: spot.lat,
+        lng: spot.lng,
+        source: spot.source,
+        setAt: now,
+      };
+
+      const existingReveal = new Set(player.revealedTiles);
+      const revealRadius = getRevealRadius(player.skills.scouting.level);
+      const newlyRevealed = computeNewlyRevealedTiles(scene.gridSize, spot.x, spot.y, revealRadius, existingReveal);
+      if (newlyRevealed.length > 0) {
+        player.revealedTiles = [...player.revealedTiles, ...newlyRevealed];
+      }
+
+      if (!isNewPlayer && movedFromPrev) {
+        player.revision += 1;
+        const spotLabel =
+          spot.source === 'gps'
+            ? 'your GPS check-in location'
+            : spot.source === 'manual'
+              ? `tile (${spot.x}, ${spot.y})`
+              : 'Harbor Plaza';
+        message = `Checked in at ${spotLabel}. Feel free to walk and explore.`;
+        pushJournal(player, makeJournal('move', `Logged in at ${spotLabel}.`, now));
+      }
+    }
+
     player.lastActiveAt = now;
     this.schedulePersist();
-    return this.buildResponse(player, { catchUp }, now);
+    return this.buildResponse(player, { catchUp, message }, now);
+  }
+
+  public logoutPlayer(playerId: unknown): WorldResponse {
+    const now = Date.now();
+    const player = this.ensurePlayer(playerId);
+    player.relocateOnNextLogin = true;
+    player.lastActiveAt = now;
+    player.revision += 1;
+    pushJournal(
+      player,
+      makeJournal('move', 'Logged out. Character will appear at your next login location.', now)
+    );
+    this.persistNow();
+    return this.buildResponse(
+      player,
+      { message: 'Logged out. You will spawn at your next check-in location.' },
+      now
+    );
   }
 
   public movePlayer(params: {
@@ -589,7 +728,10 @@ export class GameStore {
     const itemsEarned: Partial<Record<ToolItemId, number>> = {};
     for (const pk of scene.pickups) {
       if (player.collectedPickups.includes(pk.id)) continue;
-      if (pk.secretOnly && !unlocked.has(tileKey(2, 9))) continue;
+      if (pk.secretOnly) {
+        const requiredLever = pk.secretLeverId ?? 'lever_pier_valve';
+        if (!player.activatedLevers.includes(requiredLever)) continue;
+      }
       if (Math.hypot(pk.x - player.x, pk.y - player.y) <= pickupReach) {
         player.collectedPickups.push(pk.id);
         collectedNow.push(pk.name);
@@ -663,8 +805,12 @@ export class GameStore {
     }
 
     const unlocked = getUnlockedSecretTiles(player);
-    if (node.secretOnly && !unlocked.has(tileKey(2, 9))) {
-      return this.buildResponse(player, { message: 'Flip the Pier Control Lever to unlock this vault.' }, now);
+    if (node.secretOnly) {
+      const requiredLever = node.secretLeverId ?? 'lever_pier_valve';
+      if (!player.activatedLevers.includes(requiredLever)) {
+        const leverLabel = scene.levers.find((l) => l.id === requiredLever)?.name ?? 'Control Lever';
+        return this.buildResponse(player, { message: `Flip the ${leverLabel} to unlock this vault.` }, now);
+      }
     }
 
     if (node.secretOnly && player.items.relayKey > 0) {
@@ -1209,12 +1355,7 @@ export class GameStore {
     }
 
     const totalTiles = scene.gridSize * scene.gridSize;
-    const revealedPct = Math.round((player.revealedTiles.length / totalTiles) * 100);
-    let progress = 0;
-    if (quest.id === 'q_main_gather') progress = player.totalGathers;
-    if (quest.id === 'q_side_fog') progress = revealedPct;
-    if (quest.id === 'q_side_secret') progress = player.activatedLevers.includes('lever_pier_valve') ? 1 : 0;
-    if (quest.id === 'q_side_signal') progress = player.totalSignalsLogged;
+    const progress = getQuestProgress(quest.id, player, totalTiles);
 
     if (progress < quest.target) {
       return this.buildResponse(player, { message: 'Objective not completed yet.' }, now);

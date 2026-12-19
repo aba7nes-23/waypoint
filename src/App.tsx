@@ -4,18 +4,28 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { type User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { CatchUpModal } from './components/CatchUpModal';
 import { GearDrawer } from './components/GearDrawer';
 import { type ActiveDrawer, HudOverlay } from './components/HudOverlay';
 import { QuestsDrawer } from './components/QuestsDrawer';
+import { SatelliteWorldMap } from './components/SatelliteWorldMap';
 import { SettingsModal } from './components/SettingsModal';
 import { SignalsDrawer } from './components/SignalsDrawer';
 import { SkillsDrawer } from './components/SkillsDrawer';
 import { SocialDrawer } from './components/SocialDrawer';
 import { TitleScreen } from './components/TitleScreen';
+import { auth, googleProvider } from './firebase/config';
+import {
+  publishRealmPresence,
+  removeRealmPresence,
+  sendRealmChatMessage,
+  subscribeRealmChat,
+  subscribeRealmPresence,
+  syncPlayerCloudSave,
+} from './firebase/multiplayer';
 import { apiClient, getOrCreatePlayerId } from './game/apiClient';
 import { soundEngine } from './game/audio';
-import { IsoWorldEngine } from './game/isoEngine';
 import { gpsToTile } from './shared/gameMath';
 import { DEFAULT_SCENE_ID, getSceneById } from './shared/scene';
 import type {
@@ -38,34 +48,54 @@ import type {
 
 type GamePhase = 'title' | 'playing';
 
+function tryReadLoginGps(): Promise<{ lat: number; lng: number } | null> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 3000, maximumAge: 30000 }
+    );
+  });
+}
+
 export default function App() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const engineRef = useRef<IsoWorldEngine | null>(null);
   const playerRef = useRef<PlayerState | null>(null);
   const playerIdRef = useRef<string>('explorer-default');
   const gpsWatchRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const serverOffsetRef = useRef<number>(0);
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const lastPresenceRealmRef = useRef<RealmId | null>(null);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   const [phase, setPhase] = useState<GamePhase>('title');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scene, setScene] = useState<SceneDef>(() => getSceneById(DEFAULT_SCENE_ID));
-  const sceneRef = useRef<SceneDef>(scene);
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [density, setDensity] = useState<DensitySnapshot | null>(null);
-  const [peers, setPeers] = useState<PeerMarker[]>([]);
-  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [ssePeers, setSsePeers] = useState<PeerMarker[]>([]);
+  const [fsPeers, setFsPeers] = useState<PeerMarker[]>([]);
+  const [sseChat, setSseChat] = useState<ChatMessage[]>([]);
+  const [fsChat, setFsChat] = useState<ChatMessage[]>([]);
   const [localPos, setLocalPos] = useState<{ x: number; y: number }>({ x: 7, y: 7 });
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
   const [activeNpc, setActiveNpc] = useState<NpcDef | null>(null);
   const [npcLineIdx, setNpcLineIdx] = useState(0);
   const [catchUp, setCatchUp] = useState<OfflineCatchUp | null>(null);
   const [blinkMode, setBlinkMode] = useState(false);
+  const [mapLayer, setMapLayer] = useState<'satellite' | 'hybrid'>('satellite');
   const [muted, setMuted] = useState(false);
   const [isPortraitFrame, setIsPortraitFrame] = useState(false);
   const [gpsActive, setGpsActive] = useState(false);
-  const [gpsStatus, setGpsStatus] = useState('Using click-to-move / keyboard GPS emulation.');
+  const [gpsStatus, setGpsStatus] = useState('Using click-to-move GPS emulation on Satellite view.');
   const [toast, setToast] = useState<string | null>(null);
   const [serverNow, setServerNow] = useState<number>(() => Date.now());
 
@@ -75,18 +105,51 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
+  // Listen for Google Maps Demo Key quota / auth events (Case A)
+  useEffect(() => {
+    const onQuota = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  // Initialize guest fallback ID + Firebase Auth state listener
+  useEffect(() => {
+    playerIdRef.current = getOrCreatePlayerId();
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setGoogleUser(user);
+      if (user) {
+        playerIdRef.current = user.uid;
+      } else {
+        playerIdRef.current = getOrCreatePlayerId();
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  // Debounced Firestore cloud save + live realm presence update (never per-frame)
+  const scheduleCloudSync = useCallback((nextPlayer: PlayerState) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+    if (cloudSyncTimerRef.current !== null) window.clearTimeout(cloudSyncTimerRef.current);
+    cloudSyncTimerRef.current = window.setTimeout(() => {
+      cloudSyncTimerRef.current = null;
+      void publishRealmPresence(nextPlayer).catch(() => {});
+      void syncPlayerCloudSave(nextPlayer).catch(() => {});
+    }, 1200);
+  }, []);
+
   const applyServerResponse = useCallback(
-    (res: WorldResponse, feedbackPos?: { x: number; y: number }) => {
+    (res: WorldResponse) => {
       serverOffsetRef.current = res.serverTime - Date.now();
       setServerNow(res.serverTime);
       setScene(res.scene);
-      sceneRef.current = res.scene;
       setPlayer(res.player);
       setDensity(res.density);
-      if (res.peers) setPeers(res.peers);
-      if (res.chat) setChat(res.chat);
+      if (res.peers) setSsePeers(res.peers.filter((p) => p.playerId !== playerIdRef.current));
+      if (res.chat) setSseChat(res.chat);
       playerRef.current = res.player;
-      engineRef.current?.syncState(res.scene, res.player, res.serverTime, res.peers);
+      setLocalPos({ x: res.player.x, y: res.player.y });
+      scheduleCloudSync(res.player);
 
       if (res.conflict) {
         showToast(res.message ?? 'Synced with latest server state.');
@@ -95,27 +158,18 @@ export default function App() {
       }
 
       if (res.reward) {
-        const px = feedbackPos?.x ?? res.player.x;
-        const py = feedbackPos?.y ?? res.player.y;
-        if (res.reward.xpGained > 0) {
-          engineRef.current?.spawnPopup(px, py, `+${res.reward.xpGained} XP`, '#0F766E');
-        }
-        if (res.reward.goldGained > 0) {
-          engineRef.current?.spawnPopup(px, py - 0.35, `+${res.reward.goldGained}g`, '#B45309');
-        }
         if (res.reward.leveledUp || res.reward.skillsLeveled.length > 0) {
           soundEngine.levelUp();
-          engineRef.current?.spawnBurst(res.player.x, res.player.y, '#D97706', 24);
           showToast(res.reward.leveledUp ? `Level ${res.player.level} reached!` : `${res.reward.headline} · Skill Up!`);
         } else {
           showToast(`${res.reward.headline} · ${res.reward.detail}`);
         }
       }
     },
-    [showToast]
+    [showToast, scheduleCloudSync]
   );
 
-  // Tick HUD countdowns every second smoothly while playing
+  // Tick HUD countdowns every second while playing
   useEffect(() => {
     if (phase !== 'playing') return;
     const id = window.setInterval(() => {
@@ -124,7 +178,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [phase]);
 
-  // Real-time dedicated server stream (SSE) for instant peers, chat, density, and world events
+  // Real-time dedicated server stream (SSE) for density, world events, and fallback peers/chat
   useEffect(() => {
     if (phase !== 'playing') return;
     const pid = playerIdRef.current;
@@ -138,10 +192,10 @@ export default function App() {
       fallbackId = window.setInterval(async () => {
         try {
           const res = await apiClient.fetchChat(pid);
-          setChat(res.chat);
-          setPeers(filterPeers(res.peers));
+          setSseChat(res.chat);
+          setSsePeers(filterPeers(res.peers));
         } catch {
-          // ignore transient reconnect failure
+          // ignore transient reconnect error
         }
       }, 10000);
     };
@@ -153,17 +207,13 @@ export default function App() {
           const data = JSON.parse((ev as MessageEvent).data) as { serverTime?: number };
           if (data.serverTime) serverOffsetRef.current = data.serverTime - Date.now();
         } catch {
-          // ignore malformed payload
+          // ignore
         }
       });
       source.addEventListener('peers', (ev) => {
         try {
-          const data = JSON.parse((ev as MessageEvent).data) as { peers: PeerMarker[]; serverTime?: number };
-          const filtered = filterPeers(data.peers ?? []);
-          setPeers(filtered);
-          if (playerRef.current) {
-            engineRef.current?.syncState(sceneRef.current, playerRef.current, data.serverTime ?? Date.now(), filtered);
-          }
+          const data = JSON.parse((ev as MessageEvent).data) as { peers: PeerMarker[] };
+          setSsePeers(filterPeers(data.peers ?? []));
         } catch {
           // ignore
         }
@@ -171,7 +221,7 @@ export default function App() {
       source.addEventListener('chat', (ev) => {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as { chat: ChatMessage[] };
-          if (Array.isArray(data.chat)) setChat(data.chat);
+          if (Array.isArray(data.chat)) setSseChat(data.chat);
         } catch {
           // ignore
         }
@@ -194,9 +244,7 @@ export default function App() {
           // ignore
         }
       });
-      source.onerror = () => {
-        startFallbackPoll();
-      };
+      source.onerror = () => startFallbackPoll();
     } catch {
       startFallbackPoll();
     }
@@ -207,168 +255,241 @@ export default function App() {
     };
   }, [phase, showToast]);
 
-  // Trigger resize when toggling desktop portrait preview frame
+  // Live Firestore real-time multiplayer presence & realm chat (only when signed in with Google)
+  const activeRealmId = player?.realmId ?? null;
+  const authUid = googleUser?.uid ?? null;
   useEffect(() => {
-    const t = window.setTimeout(() => engineRef.current?.handleResize(), 40);
-    return () => window.clearTimeout(t);
-  }, [isPortraitFrame]);
+    if (!authReady || !authUid || phase !== 'playing' || !activeRealmId) {
+      setFsPeers([]);
+      setFsChat([]);
+      return;
+    }
 
-  // Initialize isolated 60fps isometric canvas engine once
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    playerIdRef.current = getOrCreatePlayerId();
+    if (lastPresenceRealmRef.current && lastPresenceRealmRef.current !== activeRealmId) {
+      void removeRealmPresence(lastPresenceRealmRef.current);
+    }
+    lastPresenceRealmRef.current = activeRealmId;
 
-    const engine = new IsoWorldEngine(canvas, getSceneById(DEFAULT_SCENE_ID), {
-      onMoveCommit: async (x, y, isBlink) => {
-        const current = playerRef.current;
-        if (!current) return;
-        try {
-          if (isBlink) {
-            soundEngine.blink();
-            setBlinkMode(false);
-          }
-          const res = await apiClient.move(playerIdRef.current, x, y, current.revision, isBlink);
-          applyServerResponse(res, { x, y });
-        } catch {
-          showToast('Connection interrupted while syncing move.');
-        }
-      },
-      onNodeClick: async (node: SignalNodeDef) => {
-        const current = playerRef.current;
-        if (!current) return;
-        setBusy(true);
-        try {
-          const res = await apiClient.gather(playerIdRef.current, node.id, current.revision);
-          if (res.reward) {
-            soundEngine.gather(res.reward.critical);
-            engineRef.current?.spawnBurst(
-              node.x,
-              node.y,
-              node.kind === 'bluetooth' ? '#1D4ED8' : node.kind === 'wifi' ? '#0F766E' : '#D97706',
-              res.reward.critical ? 24 : 14
-            );
-          } else {
-            soundEngine.tap();
-          }
-          applyServerResponse(res, { x: node.x, y: node.y });
-        } catch {
-          showToast('Could not reach server to gather.');
-        } finally {
-          setBusy(false);
-        }
-      },
-      onLeverClick: async (lever: LeverDef) => {
-        const current = playerRef.current;
-        if (!current) return;
-        setBusy(true);
-        try {
-          const res = await apiClient.flipLever(playerIdRef.current, lever.id, current.revision);
-          if (res.reward) {
-            soundEngine.lever();
-            engineRef.current?.spawnBurst(lever.x, lever.y, '#047857', 22);
-          }
-          applyServerResponse(res, { x: lever.x, y: lever.y });
-        } finally {
-          setBusy(false);
-        }
-      },
-      onNpcClick: (npc: NpcDef) => {
-        soundEngine.tap();
-        setActiveNpc(npc);
-        setNpcLineIdx(0);
-      },
-      onEnemyClick: async (enemy: EnemyPatrolDef) => {
-        const current = playerRef.current;
-        if (!current) return;
-        setBusy(true);
-        try {
-          const res = await apiClient.clearEnemy(playerIdRef.current, enemy.id, current.revision);
-          if (res.reward) {
-            soundEngine.signalPulse();
-          }
-          applyServerResponse(res);
-        } finally {
-          setBusy(false);
-        }
-      },
-      onHazardTrigger: async (sourceName: string, damage: number) => {
-        const current = playerRef.current;
-        if (!current) return;
-        soundEngine.hit();
-        engineRef.current?.triggerHitFeedback();
-        try {
-          const res = await apiClient.hazardHit(playerIdRef.current, sourceName, damage, current.revision);
-          applyServerResponse(res);
-        } catch {
-          // ignore transient hit error
-        }
-      },
-      onLocalPositionChange: (x, y) => {
-        setLocalPos({ x, y });
-      },
-      onStepSound: () => soundEngine.step(),
-    });
+    if (playerRef.current) {
+      void publishRealmPresence(playerRef.current).catch(() => {});
+    }
 
-    engineRef.current = engine;
-    engine.start();
+    const unsubPeers = subscribeRealmPresence(activeRealmId, authUid, setFsPeers);
+    const unsubChat = subscribeRealmChat(activeRealmId, setFsChat);
 
     return () => {
-      engine.destroy();
-      engineRef.current = null;
-      if (gpsWatchRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(gpsWatchRef.current);
-      }
+      unsubPeers();
+      unsubChat();
     };
-  }, [applyServerResponse, showToast]);
+  }, [authReady, authUid, phase, activeRealmId]);
 
-  const handleStart = useCallback(async () => {
+  // Merge Firestore live peers (preferred for Google online players) with SSE peers
+  const mergedPeers = (() => {
+    const byId = new Map<string, PeerMarker>();
+    for (const p of ssePeers) {
+      if (p.playerId !== playerIdRef.current) byId.set(p.playerId, p);
+    }
+    for (const p of fsPeers) {
+      if (p.playerId !== playerIdRef.current) byId.set(p.playerId, p);
+    }
+    return [...byId.values()];
+  })();
+
+  // Merge chat messages (prefer Firestore live stream when signed in, else SSE realm chat)
+  const mergedChat = googleUser && fsChat.length > 0 ? fsChat : sseChat;
+
+  const enterWorldWithId = useCallback(
+    async (id: string, displayName?: string) => {
+      setLoading(true);
+      soundEngine.tap();
+      try {
+        playerIdRef.current = id;
+        const gpsSpot = await tryReadLoginGps();
+        const res = await apiClient.startSession(
+          id,
+          displayName,
+          gpsSpot ? { lat: gpsSpot.lat, lng: gpsSpot.lng, source: 'gps' } : undefined
+        );
+        applyServerResponse(res);
+        setLocalPos({ x: res.player.x, y: res.player.y });
+        if (res.catchUp) setCatchUp(res.catchUp);
+        setPhase('playing');
+      } catch {
+        showToast('Server unavailable. Please try again.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyServerResponse, showToast]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthError(null);
     setLoading(true);
-    soundEngine.tap();
     try {
-      const res = await apiClient.startSession(playerIdRef.current);
-      applyServerResponse(res);
-      setLocalPos({ x: res.player.x, y: res.player.y });
-      if (res.catchUp) setCatchUp(res.catchUp);
-      engineRef.current?.setTitleMode(false);
-      setPhase('playing');
-    } catch {
-      showToast('Server unavailable. Please try again.');
+      const cred = await signInWithPopup(auth, googleProvider);
+      const user = cred.user;
+      setGoogleUser(user);
+      const friendlyName = (user.displayName ?? user.email?.split('@')[0] ?? 'Explorer').slice(0, 22);
+      await enterWorldWithId(user.uid, friendlyName);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in canceled.';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError('Sign-in popup was closed before completing.');
+      } else {
+        setAuthError('Could not complete Google sign-in. You can retry or continue as Guest.');
+      }
     } finally {
       setLoading(false);
     }
-  }, [applyServerResponse, showToast]);
+  }, [enterWorldWithId]);
 
-  // Global keyboard shortcuts
+  const handleStartSignedIn = useCallback(async () => {
+    if (googleUser) {
+      const friendlyName = (googleUser.displayName ?? googleUser.email?.split('@')[0] ?? 'Explorer').slice(0, 22);
+      await enterWorldWithId(googleUser.uid, friendlyName);
+    } else {
+      await enterWorldWithId(getOrCreatePlayerId());
+    }
+  }, [googleUser, enterWorldWithId]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await apiClient.logout(playerIdRef.current);
+    } catch {
+      // non-fatal during sign-out cleanup
+    }
+    if (lastPresenceRealmRef.current) {
+      await removeRealmPresence(lastPresenceRealmRef.current);
+      lastPresenceRealmRef.current = null;
+    }
+    await signOut(auth);
+    setActiveDrawer(null);
+    setPhase('title');
+    setFsPeers([]);
+    setFsChat([]);
+    setBlinkMode(false);
+    showToast('Logged out. Your character will spawn where you log on next.');
+  }, [showToast]);
+
+  const handleGuestLogout = useCallback(async () => {
+    try {
+      await apiClient.logout(playerIdRef.current);
+    } catch {
+      // non-fatal during logout
+    }
+    setActiveDrawer(null);
+    setPhase('title');
+    setBlinkMode(false);
+    showToast('Logged out. Your character will spawn where you log on next.');
+  }, [showToast]);
+
+  // Global keyboard shortcuts (Escape + T for Blink)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (phase === 'title' && (e.key === 'Enter' || e.key === ' ')) {
-        e.preventDefault();
-        void handleStart();
-        return;
-      }
       if (e.key === 'Escape') {
         if (activeNpc) setActiveNpc(null);
         else if (activeDrawer) setActiveDrawer(null);
-        else if (blinkMode) {
-          setBlinkMode(false);
-          engineRef.current?.setBlinkMode(false);
-        } else if (phase === 'playing') {
-          setActiveDrawer('settings');
-        }
+        else if (blinkMode) setBlinkMode(false);
+        else if (phase === 'playing') setActiveDrawer('settings');
       }
       if (e.key.toLowerCase() === 't' && phase === 'playing' && (playerRef.current?.items.blinkTether ?? 0) > 0) {
-        const next = !blinkMode;
-        setBlinkMode(next);
-        engineRef.current?.setBlinkMode(next);
-        showToast(next ? 'Blink active — tap any tile within 5.5 tiles.' : 'Blink canceled.');
+        setBlinkMode((prev) => {
+          const next = !prev;
+          showToast(next ? 'Blink active — tap anywhere on the map within 5.5 tiles.' : 'Blink canceled.');
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, activeDrawer, activeNpc, blinkMode, handleStart, showToast]);
+  }, [phase, activeDrawer, activeNpc, blinkMode, showToast]);
+
+  const handleMoveCommit = useCallback(
+    async (x: number, y: number, isBlink: boolean) => {
+      const current = playerRef.current;
+      if (!current) return;
+      try {
+        if (isBlink) {
+          soundEngine.blink();
+          setBlinkMode(false);
+        }
+        const res = await apiClient.move(playerIdRef.current, x, y, current.revision, isBlink);
+        applyServerResponse(res);
+      } catch {
+        showToast('Connection interrupted while syncing move.');
+      }
+    },
+    [applyServerResponse, showToast]
+  );
+
+  const handleNodeClick = useCallback(
+    async (node: SignalNodeDef) => {
+      const current = playerRef.current;
+      if (!current) return;
+      setBusy(true);
+      try {
+        const res = await apiClient.gather(playerIdRef.current, node.id, current.revision);
+        if (res.reward) soundEngine.gather(res.reward.critical);
+        else soundEngine.tap();
+        applyServerResponse(res);
+      } catch {
+        showToast('Could not reach server to gather.');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyServerResponse, showToast]
+  );
+
+  const handleLeverClick = useCallback(
+    async (lever: LeverDef) => {
+      const current = playerRef.current;
+      if (!current) return;
+      setBusy(true);
+      try {
+        const res = await apiClient.flipLever(playerIdRef.current, lever.id, current.revision);
+        if (res.reward) soundEngine.lever();
+        applyServerResponse(res);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyServerResponse]
+  );
+
+  const handleEnemyClick = useCallback(
+    async (enemy: EnemyPatrolDef) => {
+      const current = playerRef.current;
+      if (!current) return;
+      setBusy(true);
+      try {
+        const res = await apiClient.clearEnemy(playerIdRef.current, enemy.id, current.revision);
+        if (res.reward) soundEngine.signalPulse();
+        applyServerResponse(res);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyServerResponse]
+  );
+
+  const handleHazardTrigger = useCallback(
+    async (sourceName: string, damage: number) => {
+      const current = playerRef.current;
+      if (!current) return;
+      soundEngine.hit();
+      try {
+        const res = await apiClient.hazardHit(playerIdRef.current, sourceName, damage, current.revision);
+        applyServerResponse(res);
+      } catch {
+        // ignore transient error
+      }
+    },
+    [applyServerResponse]
+  );
 
   const handleToggleGps = () => {
     if (gpsActive) {
@@ -377,12 +498,12 @@ export default function App() {
         gpsWatchRef.current = null;
       }
       setGpsActive(false);
-      setGpsStatus('Switched back to click-to-move / keyboard emulation.');
+      setGpsStatus('Switched back to click-to-move emulation.');
       return;
     }
 
     if (!navigator.geolocation) {
-      setGpsStatus('Geolocation unavailable in this browser. Emulation remains active.');
+      setGpsStatus('Geolocation unavailable in this browser. Click-to-move remains active.');
       return;
     }
 
@@ -392,7 +513,7 @@ export default function App() {
         setGpsActive(true);
         setGpsStatus(`Live GPS lock (±${Math.round(pos.coords.accuracy)}m).`);
         const mapped = gpsToTile(scene, pos.coords.latitude, pos.coords.longitude);
-        engineRef.current?.walkToTile(Math.round(mapped.x), Math.round(mapped.y));
+        void handleMoveCommit(Math.round(mapped.x), Math.round(mapped.y), false);
       },
       () => {
         setGpsActive(false);
@@ -409,10 +530,7 @@ export default function App() {
     setBusy(true);
     try {
       const res = await apiClient.logSignal(playerIdRef.current, source, btCount, wifiCount, current.revision);
-      if (res.reward) {
-        soundEngine.signalPulse();
-        engineRef.current?.spawnBurst(current.x, current.y, '#1D4ED8', 18);
-      }
+      if (res.reward) soundEngine.signalPulse();
       applyServerResponse(res);
     } finally {
       setBusy(false);
@@ -498,7 +616,6 @@ export default function App() {
     setLocalPos({ x: res.player.x, y: res.player.y });
     setActiveDrawer(null);
     setBlinkMode(false);
-    engineRef.current?.setBlinkMode(false);
   };
 
   const handleSelectClass = async (classId: ExplorerClass) => {
@@ -545,45 +662,95 @@ export default function App() {
     try {
       const res = await apiClient.sendChat(playerIdRef.current, text);
       applyServerResponse(res);
+      if (auth.currentUser && auth.currentUser.emailVerified && playerRef.current) {
+        await sendRealmChatMessage(playerRef.current, text);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const toggleBlink = () => {
-    const next = !blinkMode;
-    setBlinkMode(next);
-    engineRef.current?.setBlinkMode(next);
-    showToast(next ? 'Blink active — tap any walkable tile within 5.5 tiles.' : 'Blink canceled.');
+    setBlinkMode((prev) => {
+      const next = !prev;
+      showToast(next ? 'Blink active — tap anywhere on the map within 5.5 tiles.' : 'Blink canceled.');
+      return next;
+    });
   };
 
   return (
     <div
-      className={`relative h-screen w-screen overflow-hidden bg-slate-200 ${
+      className={`relative h-screen w-screen overflow-hidden bg-slate-900 ${
         isPortraitFrame ? 'flex items-center justify-center' : ''
       }`}
     >
-      {/* Isolated viewport container (full screen or desktop portrait preview) */}
+      {/* Case A: Google Maps Platform Demo Key Quota Banner */}
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center fixed top-0 inset-x-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      {/* Full-screen Google Maps Satellite World */}
       <div
-        className={`relative overflow-hidden bg-[#E5ECE8] ${
+        className={`relative overflow-hidden ${
           isPortraitFrame
             ? 'h-[min(812px,96vh)] w-[min(390px,96vw)] rounded-3xl border-4 border-slate-800 shadow-2xl'
             : 'h-full w-full'
         }`}
       >
-        <canvas
-          ref={canvasRef}
-          className={`block h-full w-full ${blinkMode ? 'cursor-crosshair' : 'cursor-pointer'}`}
+        <SatelliteWorldMap
+          scene={scene}
+          player={player}
+          peers={mergedPeers}
+          serverNow={serverNow}
+          isTitleMode={phase === 'title'}
+          blinkMode={blinkMode}
+          mapLayer={mapLayer}
+          onToggleMapLayer={() => setMapLayer((l) => (l === 'satellite' ? 'hybrid' : 'satellite'))}
+          onMoveCommit={handleMoveCommit}
+          onNodeClick={handleNodeClick}
+          onLeverClick={handleLeverClick}
+          onNpcClick={(npc) => {
+            soundEngine.tap();
+            setActiveNpc(npc);
+            setNpcLineIdx(0);
+          }}
+          onEnemyClick={handleEnemyClick}
+          onHazardTrigger={handleHazardTrigger}
+          onLocalPositionChange={(x, y) => setLocalPos({ x, y })}
+          onStepSound={() => soundEngine.step()}
         />
 
-        {phase === 'title' && <TitleScreen loading={loading} onStart={handleStart} />}
+        {phase === 'title' && (
+          <TitleScreen
+            loading={loading}
+            authReady={authReady}
+            googleUser={googleUser}
+            authError={authError}
+            onGoogleSignIn={handleGoogleSignIn}
+            onEnterAsGuest={() => void enterWorldWithId(getOrCreatePlayerId())}
+            onStart={handleStartSignedIn}
+          />
+        )}
 
         {phase === 'playing' && player && density && (
           <HudOverlay
             scene={scene}
             player={player}
             density={density}
-            peers={peers}
+            peers={mergedPeers}
             localPos={localPos}
             serverNow={serverNow}
             activeDrawer={activeDrawer}
@@ -593,36 +760,8 @@ export default function App() {
             toast={toast}
             onSelectDrawer={setActiveDrawer}
             onToggleBlink={toggleBlink}
-            onQuickGather={async (node) => {
-              const current = playerRef.current;
-              if (!current) return;
-              setBusy(true);
-              try {
-                const res = await apiClient.gather(playerIdRef.current, node.id, current.revision);
-                if (res.reward) {
-                  soundEngine.gather(res.reward.critical);
-                  engineRef.current?.spawnBurst(node.x, node.y, '#0F766E', 16);
-                }
-                applyServerResponse(res, { x: node.x, y: node.y });
-              } finally {
-                setBusy(false);
-              }
-            }}
-            onQuickLever={async (lever) => {
-              const current = playerRef.current;
-              if (!current) return;
-              setBusy(true);
-              try {
-                const res = await apiClient.flipLever(playerIdRef.current, lever.id, current.revision);
-                if (res.reward) {
-                  soundEngine.lever();
-                  engineRef.current?.spawnBurst(lever.x, lever.y, '#047857', 22);
-                }
-                applyServerResponse(res, { x: lever.x, y: lever.y });
-              } finally {
-                setBusy(false);
-              }
-            }}
+            onQuickGather={handleNodeClick}
+            onQuickLever={handleLeverClick}
             onQuickNpc={(npc) => {
               soundEngine.tap();
               setActiveNpc(npc);
@@ -718,8 +857,8 @@ export default function App() {
         {phase === 'playing' && player && activeDrawer === 'social' && (
           <SocialDrawer
             player={player}
-            peers={peers}
-            chat={chat}
+            peers={mergedPeers}
+            chat={mergedChat}
             busy={busy}
             onSelectClass={handleSelectClass}
             onSelectRealm={handleSelectRealm}
@@ -731,8 +870,12 @@ export default function App() {
         {phase === 'playing' && player && activeDrawer === 'settings' && (
           <SettingsModal
             player={player}
+            googleUser={googleUser}
             muted={muted}
             isPortraitFrame={isPortraitFrame}
+            onGoogleSignIn={handleGoogleSignIn}
+            onSignOut={handleSignOut}
+            onLogout={handleGuestLogout}
             onToggleMute={() => setMuted(soundEngine.toggleMute())}
             onTogglePortraitFrame={() => setIsPortraitFrame((v) => !v)}
             onRename={handleRename}

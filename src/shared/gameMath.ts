@@ -240,9 +240,80 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     outputId: 'blinkTether',
     outputQty: 1,
     category: 'combine',
-    description: 'Portable short-range jump tool across the plaza.',
+    description: 'Portable short-range jump tool across the harbor.',
     costGold: 55,
     costResources: { scrapAlloys: 5, signalShards: 6, opticLenses: 4 },
+  },
+  // --- 7 Expanded District Recipes (+100% crafting options) ---
+  {
+    id: 'craft_potion_pack',
+    name: 'Apothecary Satchel (×3)',
+    outputId: 'healthPotion',
+    outputQty: 3,
+    category: 'trade',
+    description: 'Bundle of three Health Potions at a steep harbor discount.',
+    costGold: 48,
+    costResources: { mapInk: 3 },
+  },
+  {
+    id: 'craft_vest_heavy',
+    name: 'Tempered Brigandine',
+    outputId: 'fieldVest',
+    outputQty: 2,
+    category: 'combine',
+    description: 'Forges two reinforced vests from scrap and lenses.',
+    costGold: 52,
+    costResources: { scrapAlloys: 10, opticLenses: 4 },
+  },
+  {
+    id: 'craft_magnet_pair',
+    name: 'Twin Lodestone (×2)',
+    outputId: 'signalMagnet',
+    outputQty: 2,
+    category: 'combine',
+    description: 'Pair of wide-radius Signal Magnets for busy sprint windows.',
+    costGold: 42,
+    costResources: { scrapAlloys: 5, signalShards: 7 },
+  },
+  {
+    id: 'craft_speed_pair',
+    name: 'Gale Flasks (×2)',
+    outputId: 'speedBoost',
+    outputQty: 2,
+    category: 'trade',
+    description: 'Two Stride Tonics tuned for crossing the 20×20 waterfront.',
+    costGold: 36,
+    costResources: { mapInk: 3, opticLenses: 1 },
+  },
+  {
+    id: 'craft_shield_pair',
+    name: 'Aegis Cells (×2)',
+    outputId: 'phaseShield',
+    outputQty: 2,
+    category: 'combine',
+    description: 'Dual Phase Shields to shrug off outer-pier hazards.',
+    costGold: 58,
+    costResources: { signalShards: 7, opticLenses: 5 },
+  },
+  {
+    id: 'craft_key_master',
+    name: 'Harbor Skeleton Key',
+    outputId: 'relayKey',
+    outputQty: 2,
+    category: 'combine',
+    description: 'Dual Relay Keys shaped for west and east vault caches.',
+    costGold: 28,
+    costResources: { signalShards: 8, mapInk: 5 },
+  },
+  {
+    id: 'craft_blink_bundle',
+    name: 'Wayfarer Tether (×2)',
+    outputId: 'blinkTether',
+    outputQty: 2,
+    category: 'combine',
+    description: 'Two precision Blink Tethers for long-distance satellite hops.',
+    costGold: 92,
+    costResources: { scrapAlloys: 8, signalShards: 10, opticLenses: 6 },
   },
 ];
 
@@ -590,6 +661,43 @@ export function getEnemyPosition(
 }
 
 /**
+ * Find the nearest walkable tile (checking radius 0..maxRadius) so clicks or GPS logins
+ * on rooftops/water route cleanly to the adjacent street or pier edge.
+ */
+export function findNearestWalkableTile(
+  scene: SceneDef,
+  tx: number,
+  ty: number,
+  unlockedTiles: Set<string>,
+  maxRadius = 2
+): { x: number; y: number } | null {
+  const isOpen = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= scene.gridSize || y >= scene.gridSize) return false;
+    const t = scene.tiles[y * scene.gridSize + x];
+    return Boolean(t && (t.walkable || unlockedTiles.has(tileKey(x, y))));
+  };
+  const cx = Math.max(0, Math.min(scene.gridSize - 1, Math.round(tx)));
+  const cy = Math.max(0, Math.min(scene.gridSize - 1, Math.round(ty)));
+  if (isOpen(cx, cy)) return { x: cx, y: cy };
+  for (let r = 1; r <= maxRadius; r++) {
+    let best: { x: number; y: number; d: number } | null = null;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (isOpen(nx, ny)) {
+          const d = Math.hypot(dx, dy);
+          if (!best || d < best.d) best = { x: nx, y: ny, d };
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y };
+  }
+  return null;
+}
+
+/**
  * Simple A* grid pathfinder over walkable tiles (supports unlocked secret doors).
  */
 export function findPath(
@@ -701,3 +809,37 @@ export function computeNewlyRevealedTiles(
   }
   return added;
 }
+
+/**
+ * Unified quest progress evaluator shared across server claim validation, HUD, and Quests drawer.
+ */
+export function getQuestProgress(
+  questId: string,
+  player: Pick<
+    PlayerState,
+    'totalGathers' | 'revealedTiles' | 'activatedLevers' | 'totalSignalsLogged' | 'totalEnemiesCleared' | 'reputation'
+  >,
+  totalTiles: number
+): number {
+  const revealedPct = totalTiles > 0 ? Math.round((player.revealedTiles.length / totalTiles) * 100) : 0;
+  switch (questId) {
+    case 'q_main_gather':
+    case 'q_side_outer_gather':
+      return player.totalGathers;
+    case 'q_side_fog':
+      return revealedPct;
+    case 'q_side_secret':
+      return player.activatedLevers.includes('lever_pier_valve') ? 1 : 0;
+    case 'q_main_east_vault':
+      return player.activatedLevers.includes('lever_east_lock') ? 1 : 0;
+    case 'q_side_signal':
+      return player.totalSignalsLogged;
+    case 'q_side_enemies':
+      return player.totalEnemiesCleared;
+    case 'q_side_reputation':
+      return player.reputation;
+    default:
+      return 0;
+  }
+}
+
