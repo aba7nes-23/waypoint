@@ -313,10 +313,67 @@ async function startServer() {
   let usedVite = false;
   if (!isProd) {
     try {
+      // Ensure HMR WebSocket server (port 24678) is disabled in middlewareMode since AI Studio proxies only port 3000
+      process.env.DISABLE_HMR = 'true';
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: null,
+        },
         appType: 'spa',
+      });
+      // Serve a WebSocket-free /@vite/client shim so @vite/client never rejects with "WebSocket closed without opened."
+      app.get('/@vite/client', (_req, res) => {
+        res
+          .type('application/javascript')
+          .set('Cache-Control', 'no-cache')
+          .send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, query) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + query + (search ? '&' + search.slice(1) : '') + hash;
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
       });
       app.use(vite.middlewares);
       usedVite = true;
